@@ -36,9 +36,19 @@ FTS Data Explorer is a scientific GUI for rapid exploration of fourier spectrome
 | **100% T** | Transmittance curves, energy ratios, std dev. |
 | **HITRAN Gas Markers** | Per-gas checkbox overlays (8 gases), strength threshold + smoothing; markers drawn on Spectrum/Average plots. |
 
-**Interaction (all plots):** Shift+drag = X range select. Mouse wheel = zoom. Arrows = pan (10%) / navigate files. ESC = reset zoom. Ctrl+Y = auto-fit Y, Ctrl+A = max-at-zero. Every plot draws through an **always-on, silent max-min decimation** (`panels/minmax_decimation.h` core + `decimatePlotCurve` in `panels/spectral_plot.h`): ~4 points per pixel over the VISIBLE X window (min+max per chunk emitted in original index order, endpoints always kept), recomputed on zoom/resize/data change because the cache key is (source pointers, n, data version, pixel width, visible range). No config, no toggle, no indicator. Decimation is **display-only** — the drawn buffer is a frame-local copy, so calculations, caches (`cachedSpectra`, T100 display caches, `rawDataCache`) and every export path (`-w`, CSV) stay at FULL resolution, and the tracking cursor reads the FULL-RESOLUTION arrays (never the decimated ones). All plots stay fully interactive (AA on, no `NoInputs`) at any data size, and AutoFit/RangeFit Y are unaffected because max-min preserves the extremes.
+**Interaction (all plots):** Shift+drag = X range select. Mouse wheel = zoom. Arrows = pan (10%) / navigate files. ESC = reset zoom. Ctrl+Y = auto-fit Y, Ctrl+A = max-at-zero.
 
-**Modal styling** (`core/popup_utils.h`): all dialogs use the "Saved"-toast look — rounded-8 corners, 2px accent border, dark fill, no title bar (`NoTitleBar`), plus the 3px accent ring via `drawModalAccentFrame`. Frame every modal with the `beginModal(width, accent, pinWidth)` / `endModal()` pair (`endModal()` unconditionally after the `BeginPopupModal` if-block so styles always pop; `pinWidth=false` for resizable dialogs like Convert). Titles move into a body label when the header is removed — never drop the title text. The Welcome screen, native FileBrowser dialogs, and the FPS HUD are exempt.
+**RULE — every data curve is drawn through `decimatePlotCurve`.** This is binding for all current and future plot work; a plot that bypasses it is a bug.
+
+- Any plot drawing a data curve (`ImPlot::PlotLine`/`PlotScatter` over an array that can reach hundreds of thousands of points) MUST call `decimatePlotCurve(x, y, dataVersion, cache)` (`panels/spectral_plot.h`) and plot the returned `DecimatedCurve` (`.x` / `.y` / `.count`). Never hand a source vector's `.data()` + `size()` straight to `PlotLine` — raw multi-100k arrays are not plotable.
+- Call it INSIDE `BeginPlot`, AFTER the plot's last `Setup*` call: it reads `ImPlot::GetPlotSize()` and `ImPlot::GetPlotLimits()` for THIS plot (SetupLock rule, IMGUI_GUIDE §19).
+- Core: `minmaxdec::minMaxDecimate` in `panels/minmax_decimation.{h,cpp}` (pure library, no ImGui/ImPlot includes in the .h, unit-tested by `test21`). The VISIBLE X window is split into ~2 × pixel-width intervals and each chunk emits its min and max in ORIGINAL INDEX ORDER (endpoints always kept) → ~4 points per pixel with the true envelope preserved.
+- Cache: one `MinMaxDecimateCache` member per plotted curve, keyed by (source pointers, n, caller `dataVersion`, pixel width, visible X window) — zoom / resize / window shift / data change re-decimates exactly once, idle frames reuse the vectors. Stamp `dataVersion` with `displayFingerprint(...)` whenever the display buffer is rebuilt (dB / normalize / recompute).
+- Never mutate the source vectors. Decimation is **display-only**: the drawn buffer is a decimated copy held in the plot's cache, so calculations, caches (`cachedSpectra`, T100 display caches, `rawDataCache`) and every export path (`-w`, CSV) stay at FULL resolution, and the tracking cursor reads the FULL-RESOLUTION arrays (never the decimated ones).
+- Interaction is unaffected because zoom/pan/shift+drag/wheel act on axis limits; AutoFit/RangeFit Y are unaffected because max-min preserves the extremes. All plots stay fully interactive (AA on, no `NoInputs`) at any data size.
+- Always on and silent: no config, no toggle, no indicator.
+
+**Modal styling** (`core/popup_utils.h`): all dialogs use the "Saved"-toast look — rounded-8 corners, 2px accent border, dark fill, no title bar (`NoTitleBar`), plus the 3px accent ring via `drawModalAccentFrame`. Frame every modal with the `beginModal(width, accent, pinWidth)` / `endModal()` pair (`endModal()` unconditionally after the `BeginPopupModal` if-block so styles always pop; `pinWidth=false` for resizable dialogs like Convert). Titles move into a body label when the header is removed — never drop the title text. The Welcome screen and native FileBrowser dialogs are exempt.
 
 # Directory layout
 
@@ -50,7 +60,8 @@ ui/          app_loop, window, menu_bar, theme, file_browser, layout_persistence
 panels/      spectrum, average_spectrum, snr_spectrum, allan_variance, t100,
              export, welcome, about, conversion_screen, files_panel,
              interferogram_view, metadata_panel, hitran_panel
-             (+ spectral_plot, cursor_overlay, stale_overlay helpers)
+             (+ spectral_plot, minmax_decimation, cursor_overlay,
+             stale_overlay helpers)
 session/     session_base, workspace_session, session_tab, environment_session,
              spectral_pool, multi_workspace_store, batch_engine, wrap_text,
              round-trip harnesses

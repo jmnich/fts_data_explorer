@@ -1465,15 +1465,6 @@ void AppLoop::tickSessions() {
 }
 
 void AppLoop::scheduleRedraws() {
-        static double lastForceRedrawTime = 0.0;
-        if (!appState.needsRedraw && appState.showFPS) {
-            double now = glfwGetTime();
-            if (now - lastForceRedrawTime >= 1.0) {
-                appState.needsRedraw = true;
-                lastForceRedrawTime = now;
-            }
-        }
-
         // Any in-progress, stepwise, or transient UI state forces a redraw
         // EVERY frame regardless of input, so nothing ever freezes mid-
         // transition on a static screen: overlays transition to their
@@ -1707,15 +1698,6 @@ void AppLoop::handleInput() {
             applyWindowIcon(window_, GetAccentBase(StringToAccentColor(appState.currentAccentColor)));
             appState.accentColorChanged = false;
             appState.needsRedraw = true;
-        }
-        
-        // Calculate FPS
-        float currentTime = ImGui::GetTime();
-        appState.frameCount++;
-        if (currentTime - appState.lastTime >= 1.0f) {
-            appState.fps = static_cast<float>(appState.frameCount) / (currentTime - appState.lastTime);
-            appState.frameCount = 0;
-            appState.lastTime = currentTime;
         }
         
         // Track window state changes
@@ -2548,21 +2530,6 @@ ImGui::DockSpace(dockspace_id, ImVec2(0.0f, 0.0f), 0);
         // Close the docking condition
         }
 
-
-        ImGuiIO& io = ImGui::GetIO();
-        if (appState.showFPS) {
-            // Create a high-contrast FPS counter in top-right corner
-            ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - 120, 30), ImGuiCond_Always, ImVec2(1.0f, 0.0f));
-            ImGui::SetNextWindowBgAlpha(0.7f); // Semi-transparent background
-            
-            ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | 
-                                   ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar | 
-                                   ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize;
-            
-            ImGui::Begin("FPS Counter", nullptr, flags);
-            ImGui::TextColored(ImVec4(1.0f, 1.0f, 1.0f, 1.0f), "FPS: %.1f", appState.fps); // White text for high contrast
-            ImGui::End();
-        }
         if (appState.active && appState.active->exportPanel.exportPending) {
             ImDrawList* dl = ImGui::GetForegroundDrawList();
             ImVec2 size = ImGui::GetIO().DisplaySize;

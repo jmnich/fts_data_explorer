@@ -1,18 +1,24 @@
-// Max-min decimation core contract check (panels/minmax_decimation.h).
-// PURE header, no ImGui/ImPlot: builds with plain g++. The runner compiles it
-// with "-I. -Ipanels" and executes the binary from its per-test workdir.
+// Max-min decimation LIBRARY contract check (panels/minmax_decimation.{h,cpp}).
+// PURE library, no ImGui/ImPlot: builds with plain g++. The runner compiles
+// this file together with panels/minmax_decimation.cpp and executes the binary
+// from its per-test workdir.
 //
 // Covers: single-spike preservation, solid min/max band on a high-frequency
 // sine, original-index emission order, output-count budget, short final chunk,
 // small-input passthrough, empty / 1-point inputs, ascending + descending X
-// subrange location, and the cache (reuse without recompute + invalidation on
-// every key field).
+// subrange location, the single-cache contract (reuse without recompute +
+// invalidation on every key field), the multi-curve DecimationCacheSet
+// (independent per-key caches, warm reuse, every prune flavour), and the
+// content stamp (displayFingerprint).
 #include "minmax_decimation.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <map>
+#include <set>
+#include <string>
 #include <vector>
 
 static int g_checks = 0;
@@ -325,6 +331,115 @@ void testCache() {
     CHECK(cache.ySrc == shortY.data());
 }
 
+// ── 9. DecimationCacheSet: one independent cache per curve key ──────────────
+void testCacheSetCurves() {
+    const size_t n = 5000;
+    std::vector<double> x = ascendingX(n), ya(n), yb(n);
+    for (size_t i = 0; i < n; ++i) {
+        ya[i] = std::sin(static_cast<double>(i) * 0.02);
+        yb[i] = std::cos(static_cast<double>(i) * 0.02) * 10.0;
+    }
+    const std::vector<double> aSrc = ya;
+
+    DecimationCacheSet set;
+    CHECK(set.empty());
+    // First key: created on demand.
+    const MinMaxDecimateCache& cacheA =
+        set.decimate("fileA", x, ya, 200, x.front(), x.back(), 1);
+    CHECK(set.size() == 1);
+    CHECK(set.contains("fileA"));
+    CHECK(!cacheA.outY.empty());
+    CHECK(*std::max_element(cacheA.outY.begin(), cacheA.outY.end()) <= 1.0);
+    const std::vector<double> aOutY = cacheA.outY;
+    const double* aBuf = cacheA.outY.data();
+
+    // Second key: a separate cache (never aliases the first curve's buffers).
+    const MinMaxDecimateCache& cacheB =
+        set.decimate("fileB", x, yb, 200, x.front(), x.back(), 1);
+    CHECK(set.size() == 2);
+    CHECK(set.contains("fileB"));
+    CHECK(&cacheB != &cacheA);
+    CHECK(cacheB.outY != aOutY);
+    CHECK(*std::max_element(cacheB.outY.begin(), cacheB.outY.end()) > 5.0);
+
+    // Cache reuse: the same key + the same inputs serve the warm buffers with
+    // NO recompute — proven by poisoning the source while the key is unchanged.
+    std::fill(ya.begin(), ya.end(), -99.0);
+    const MinMaxDecimateCache& warm =
+        set.decimate("fileA", x, ya, 200, x.front(), x.back(), 1);
+    CHECK(warm.outY.data() == aBuf);
+    CHECK(warm.outY == aOutY);
+    // A fresh dataVersion re-decimates (and now sees the poisoned source).
+    const MinMaxDecimateCache& fresh =
+        set.decimate("fileA", x, ya, 200, x.front(), x.back(), 2);
+    CHECK(fresh.dataVersion == 2);
+    CHECK(fresh.outY.front() == -99.0);
+    ya = aSrc;
+}
+
+// ── 10. DecimationCacheSet::prune / pruneIndexed / clear ────────────────────
+void testCacheSetPrune() {
+    const size_t n = 5000;
+    std::vector<double> x = ascendingX(n), y(n);
+    for (size_t i = 0; i < n; ++i) y[i] = std::sin(static_cast<double>(i) * 0.02);
+
+    // prune(liveKeys): stale keys go, live keys keep their warm cache.
+    DecimationCacheSet set;
+    set.decimate("fileB", x, y, 200, x.front(), x.back(), 1);
+    const double* bBuf = set.decimate("fileD", x, y, 200, x.front(), x.back(), 1)
+                             .outY.data();
+    std::set<std::string> live{"fileB", "fileD"};
+    set.prune(live);
+    CHECK(set.size() == 2);                    // nothing stale yet
+    set.decimate("fileA", x, y, 200, x.front(), x.back(), 1);
+    set.prune(live);                           // "fileA" is not live -> dropped
+    CHECK(set.size() == 2);
+    CHECK(!set.contains("fileA"));
+    CHECK(set.contains("fileB") && set.contains("fileD"));
+    // fileD's cache survived the prune (same buffers, no recompute).
+    CHECK(set.decimate("fileD", x, y, 200, x.front(), x.back(), 1).outY.data() ==
+          bBuf);
+
+    // prune(liveByKey): the live keys are the keys of an adjacent map (the
+    // per-file display buffers panels keep next to the caches).
+    std::map<std::string, std::vector<double>> display{{"fileB", y}, {"fileC", y}};
+    set.decimate("fileC", x, y, 200, x.front(), x.back(), 1);
+    CHECK(set.size() == 3);
+    display.erase("fileC");
+    set.prune(display);
+    CHECK(set.size() == 1);
+    CHECK(set.contains("fileB"));
+    CHECK(!set.contains("fileC"));
+
+    // Index-keyed lists (environment gather): pruneIndexed keeps 0..count-1.
+    DecimationCacheSet indexed;
+    for (size_t k = 0; k < 3; ++k)
+        indexed.decimate(DecimationCacheSet::indexKey(k), x, y, 200, x.front(),
+                         x.back(), 1);
+    CHECK(indexed.size() == 3);
+    indexed.pruneIndexed(2);
+    CHECK(indexed.size() == 2);
+    CHECK(indexed.contains(DecimationCacheSet::indexKey(1)));
+    CHECK(!indexed.contains(DecimationCacheSet::indexKey(2)));
+    indexed.clear();
+    CHECK(indexed.empty());
+}
+
+// ── 11. displayFingerprint (content stamp, library side) ────────────────────
+void testFingerprint() {
+    const std::vector<double> base = {1.0, 2.0, 3.0};
+    std::vector<double> other = base;
+    other[1] = 2.5;
+    CHECK(minmaxdec::displayFingerprint(base) ==
+          minmaxdec::displayFingerprint(base));
+    CHECK(minmaxdec::displayFingerprint(base) !=
+          minmaxdec::displayFingerprint(other));
+    CHECK(minmaxdec::displayFingerprint(base) !=
+          minmaxdec::displayFingerprint(base, 1));       // selector bits fold in
+    CHECK(minmaxdec::displayFingerprint({}) !=
+          minmaxdec::displayFingerprint({}, 1));         // empty still stamps
+}
+
 } // namespace
 
 int main() {
@@ -336,6 +451,9 @@ int main() {
     testDegenerate();
     testSubrange();
     testCache();
+    testCacheSetCurves();
+    testCacheSetPrune();
+    testFingerprint();
     std::printf("minMaxDecimate: all %d checks passed\n", g_checks);
     return 0;
 }

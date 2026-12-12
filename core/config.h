@@ -26,7 +26,6 @@ struct AppConfig {
     // Last opened/created multi-workspace file (default folder hint).
     std::string lastMultiWorkspacePath;
     bool autoFitYAxis = true;
-    bool showFPS = false; // FPS counter display setting
     bool showTimestamps = false; // "Show timestamps" ribbon toggle
     // Focus-follows-hover for docked panels (bugfix 2026-09-14): the panel
     // under the mouse becomes the focused window (keyboard nav applies)
@@ -161,7 +160,9 @@ struct AppConfig {
             configFile << "max_recent_datasets=" << maxRecentDatasets << "\n";
 
             configFile << "auto_fit_y_axis=" << (autoFitYAxis ? "true" : "false") << "\n";
-            configFile << "show_fps=" << (showFPS ? "true" : "false") << "\n";
+            // The legacy "show_fps" key is no longer written (the FPS HUD was
+            // removed); old config files that still carry it are read-and-ignored
+            // by the unknown-key tolerance in loadFromFile().
             configFile << "show_timestamps=" << (showTimestamps ? "true" : "false") << "\n";
             configFile << "hover_focus_panels=" << (hoverFocusPanels ? "true" : "false") << "\n";
             configFile << "show_peak_indicators=" << (showPeakIndicators ? "true" : "false") << "\n";
@@ -260,8 +261,6 @@ struct AppConfig {
 
                         } else if (key == "auto_fit_y_axis") {
                             autoFitYAxis = (value == "true");
-                        } else if (key == "show_fps") {
-                            showFPS = (value == "true");
                         } else if (key == "show_timestamps") {
                             showTimestamps = (value == "true");
                         } else if (key == "hover_focus_panels") {

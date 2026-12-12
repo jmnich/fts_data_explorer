@@ -77,7 +77,7 @@ if (ImPlot::BeginPlot("MyPlot##view", ImVec2(-1, -1),
     ImPlot::SetupAxes("X label", "Y label",
         ImPlotAxisFlags_NoTickMarks,
         ImPlotAxisFlags_NoLabel | ImPlotAxisFlags_NoTickMarks);
-    ImPlot::PlotLine("Data", xData.data(), yData.data(), (int)nPoints);
+    ImPlot::PlotLine("Data", xData.data(), yData.data(), (int)nPoints);  // small arrays only - see 5a
 
     ImPlot::EndPlot();
 }
@@ -85,6 +85,30 @@ ImPlot::PopStyleColor();
 ```
 
 **Key rules:** Always fill `ImVec2(-1, -1)` for plot size. Unique plot names (no two plots share the same first `##`-free label).
+
+### 5a. Large curves: max-min decimation (mandatory)
+
+A raw array of hundreds of thousands of points must never reach `PlotLine`/`PlotScatter`. Every data curve is drawn through `decimatePlotCurve` (`panels/spectral_plot.h`):
+
+```cpp
+if (ImPlot::BeginPlot("MyPlot##view", ImVec2(-1, -1), plotFlags)) {
+    ImPlot::SetupAxes("X label", "Y label", xFlags, yFlags);
+    ImPlot::SetupAxisLimits(ImAxis_X1, visMin, visMax, ImPlotCond_Always);  // last Setup* call
+
+    // Decimate AFTER the plot's last Setup* call, still inside BeginPlot:
+    const long stamp = displayFingerprint(plotData, selectorBits);  // O(1) content stamp
+    const DecimatedCurve curve = decimatePlotCurve(x, plotData, stamp, decimateCache_);
+    ImPlot::PlotLine("##curve", curve.x, curve.y, curve.count);
+
+    ImPlot::EndPlot();
+}
+```
+
+- **Placement.** `decimatePlotCurve` reads `ImPlot::GetPlotSize()` and `ImPlot::GetPlotLimits()` for the current plot, so it must run after the last `Setup*` call of that plot (SetupLock rule, §19). One `MinMaxDecimateCache` member per plotted curve.
+- **Core.** `minmaxdec::minMaxDecimate` in the `panels/minmax_decimation.{h,cpp}` library — the header stays free of ImGui/ImPlot includes (implementation in the .cpp), unit-tested by `test21`. It splits the VISIBLE X subrange into ~2 × pixel-width intervals and emits each chunk's min and max in original index order (first/last point always kept) → ~4 points per pixel with the true envelope. Small inputs pass through untouched.
+- **Cache.** Keyed by (source pointers, n, `dataVersion`, pixel width, visible X window): a zoom, resize, window shift or data change re-decimates exactly once, idle frames reuse the vectors. Bump `dataVersion` with `displayFingerprint(...)` whenever the display buffer is rebuilt (dB, normalize, recompute).
+- **Display-only contract.** Neither input vector is mutated. Calculations, caches and exports (`-w`, CSV) read the full-resolution arrays, and the tracking cursor must read full resolution too — never a decimated buffer.
+- **No interactive side effects.** Zoom / pan / shift+drag / wheel act on axis limits, so they behave as with raw data; AutoFit/RangeFit still see the global extremes because max-min preserves them. Keep AA on and `NoInputs` off. There is nothing to configure — no toggle, no setting, no indicator.
 
 ## 6. ImPlot: Axis Configuration
 
@@ -134,11 +158,11 @@ if (ImPlot::BeginSubplots("Detector Plots", numRows, 1, ImVec2(-1, -1),
 }
 ```
 
-`LinkAllX` keeps X axes synchronized during pan/zoom.
+`LinkAllX` keeps X axes synchronized during pan/zoom. Each curve inside the subplots is still decimated per plot (§5a).
 
 ## 8. ImPlot: Shift+Drag Range Selection
 
-Selection detection happens inside `BeginPlot`, but the new range is applied **next frame** via `SetNextAxisLimits` to avoid ImPlot's locked-state assertion:
+Selection detection happens inside `BeginPlot`, but the new range is applied **next frame** via `SetNextAxisLimits` to avoid ImPlot's locked-state assertion. Because it only moves the X limits, it is unaffected by the curve decimation of §5a:
 
 ```cpp
 // Outside BeginPlot (before it, after checking flags):
@@ -203,6 +227,8 @@ if (leftPending && !shouldAutoscale) {
 ```
 
 ## 10. ImPlot: Tracking Cursor
+
+The cursor value is read from the FULL-RESOLUTION arrays, never from the decimated plot buffer (§5a).
 
 ```cpp
 if (showCursor && ImPlot::IsPlotHovered()) {
@@ -409,11 +435,11 @@ while (!glfwWindowShouldClose(window)) {
     glfwSwapBuffers(window);
 }
 
-// Force 1 fps when showFPS is on:
-static double lastFPSCheck = 0;
-if (showFPS && glfwGetTime() - lastFPSCheck > 1.0) {
+// Time-driven UI ("Saving..." overlay, "Saved" toast, async transitions):
+// set needsRedraw while the timed window is running, so the transition
+// advances and the final frame is drawn (see AppLoop::scheduleRedraws()).
+if (overlayUntil > 0.0) {
     needsRedraw = true;
-    lastFPSCheck = glfwGetTime();
 }
 ```
 

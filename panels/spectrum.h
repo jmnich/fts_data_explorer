@@ -50,10 +50,11 @@ public:
     std::map<std::string, std::vector<double>> cachedSpectra;
     std::map<std::string, std::vector<double>> cachedFrequencies;
     // Draw-time display state (per file): the dB/normalize display buffer and
-    // its max-min decimation cache. The caches above stay full resolution —
-    // decimation only ever touches these frame-local buffers.
+    // its max-min decimation caches (DecimationCacheSet — one cache per file
+    // key, see panels/minmax_decimation.{h,cpp}). The caches above stay full
+    // resolution — decimation only ever touches these frame-local buffers.
     std::map<std::string, std::vector<double>> spectrumDisplay_;
-    std::map<std::string, MinMaxDecimateCache> spectrumDecimate_;
+    DecimationCacheSet spectrumDecimate_;
     std::map<std::string, PrimaryFingerprint> lastPrimaryPrints;
     // Per-file rejection reason (non-monotonic axis, degenerate input). The
     // empty caches + stamps are still recorded so the dirty check does not

@@ -717,8 +717,8 @@ static void handleWorkspace(const HeadlessConfig& cfg) {
     // 6. Load EVERY member (no GUI limit in headless mode): rawDataCache feeds
     //    the IFG CSV writers. Every member is read through workspaceRead at
     //    FULL resolution — decimation exists only in GUI frame-local draw
-    //    buffers (minmax_decimation.h), so no `-w` export can ever see a
-    //    reduced curve.
+    //    buffers (panels/minmax_decimation.{h,cpp}), so no `-w` export can
+    //    ever see a reduced curve.
     for (size_t i = 0; i < appState.active->sortedFiles.size(); i++) {
         try {
             const auto& filePath = appState.active->sortedFiles[i];

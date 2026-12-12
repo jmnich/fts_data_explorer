@@ -449,7 +449,7 @@ void renderCreateMultiWorkspaceButton() {
         ImGui::PushStyleColor(ImGuiCol_Button, GetAccentMuted(ac));
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, GetAccentHovered(ac));
         ImGui::PushStyleColor(ImGuiCol_ButtonActive, GetAccentActive(ac));
-        if (ImGui::Button("Create Multi-Workspace...", ImVec2(-FLT_MIN, 0))) {
+        if (ImGui::Button("Create Multi-Workspace", ImVec2(-FLT_MIN, 0))) {
             std::string defaultFolder;
             if (appState.active && std::filesystem::is_directory(appState.active->currentDirectory))
                 defaultFolder = appState.active->currentDirectory;
@@ -515,7 +515,7 @@ void renderCreateMultiWorkspaceButton() {
                               "embedded copy, opened as a tab.");
     } else if (refEmbedded) {
         ImGui::BeginDisabled(true);
-        ImGui::Button("Create Multi-Workspace...", ImVec2(-FLT_MIN, 0));
+        ImGui::Button("Create Multi-Workspace", ImVec2(-FLT_MIN, 0));
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("The reference tab is embedded in a multi-workspace. "

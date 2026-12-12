@@ -1089,7 +1089,7 @@ void EnvironmentSession::renderAbsorbanceConfig() {
         ImGui::SetNextItemWidth(-FLT_MIN);
         const std::string dsCur = key.empty() ? "" : sourceLabel(key);
         if (ImGui::BeginCombo((std::string("##ds") + id).c_str(),
-                              dsCur.empty() ? "Select dataset..." : dsCur.c_str())) {
+                              dsCur.empty() ? "Select dataset" : dsCur.c_str())) {
             for (const auto& [k, label] : datasets) {
                 // Key-scoped ID: two datasets may share a display name (same
                 // stem embedded twice) — identical labels would collide.
@@ -1802,7 +1802,7 @@ void EnvironmentSession::renderExportWindow() {
         }
         ImGui::Separator();
         ImGui::BeginDisabled(exportXRangeMode == 2 && exportXMin >= exportXMax);
-        if (ImGui::Button("Export CSV...", ImVec2(-1, 0))) exportCsv();
+        if (ImGui::Button("Export CSV", ImVec2(-1, 0))) exportCsv();
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered() && exportXRangeMode == 2 && exportXMin >= exportXMax)
             ImGui::SetTooltip("Fix the manual X range first (min<max).");
@@ -2244,7 +2244,7 @@ void EnvironmentSession::rebuildGatheredCurves() {
     gatheredValid_ = true;
     // A2 buffers/difference cache are keyed to the gather — drop them.
     gatheredDbValid_ = false;
-    gatheredDecimate_.assign(gatheredCurves_.size(), MinMaxDecimateCache());
+    gatheredDecimate_.clear();
     diffCacheValid_ = false;
     diffDecimate_ = MinMaxDecimateCache();
 }
@@ -2513,8 +2513,9 @@ void EnvironmentSession::renderPlot(const std::vector<ComparatorCurve>& curves,
                 gatheredDbNormalize_ = dBNormalize;
                 gatheredDbRefMaxKey_ = dBRefMax;
             }
-            if (gatheredDecimate_.size() != curves.size())
-                gatheredDecimate_.assign(curves.size(), MinMaxDecimateCache());
+            // Keys are curve positions; drop the caches of curves no longer
+            // drawn (they are re-created on demand by decimate()).
+            gatheredDecimate_.pruneIndexed(curves.size());
             if (showLegend) ImPlot::PushColormap(tab20Colormap());
             std::vector<ImVec4> curveColors(curves.size());
             for (size_t k = 0; k < curves.size(); ++k) {
@@ -2526,7 +2527,7 @@ void EnvironmentSession::renderPlot(const std::vector<ComparatorCurve>& curves,
                 // visible X window. px/py stay full resolution for the cursor.
                 const DecimatedCurve curve = decimatePlotCurve(
                     *px, *py, displayFingerprint(*py, dbMode ? 1 : 0),
-                    gatheredDecimate_[k]);
+                    gatheredDecimate_, DecimationCacheSet::indexKey(k));
                 ImPlotSpec spec;
                 if (c.color.w > 0.0f) spec.LineColor = c.color;
                 ImPlot::PlotLine(c.label.c_str(), curve.x, curve.y, curve.count, spec);

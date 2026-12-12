@@ -214,8 +214,10 @@ h5 { font-size: 0.95rem; margin: 1rem 0 0.35rem; }
   <li><a href="#hdf-multi">25. Multi-workspace container format</a></li>
   <li><a href="#converters">26. Writing a data converter</a></li>
   <li><a href="#headless">27. Headless mode</a></li>
+  <li class="toc-chapter">Application</li>
+  <li><a href="#updates">28. Automatic updates</a></li>
   <li class="toc-chapter">Appendix</li>
-  <li><a href="#literature">28. Literature and acknowledgments</a></li>
+  <li><a href="#literature">29. Literature and acknowledgments</a></li>
   </ul>
   </nav>
 </aside>
@@ -223,7 +225,7 @@ h5 { font-size: 0.95rem; margin: 1rem 0 0.35rem; }
 <main class="content" id="content">
 <div class="page-nav">
   <button id="pagePrev" class="page-btn" type="button" title="Previous page"><span class="page-arrow">&#8592;</span> Previous</button>
-  <span id="pageStatus" class="page-status">1 / 29</span>
+  <span id="pageStatus" class="page-status">1 / 30</span>
   <button id="pageNext" class="page-btn" type="button" title="Next page">Next <span class="page-arrow">&#8594;</span></button>
 </div>
 
@@ -366,7 +368,7 @@ In the lower part of the screen (button strip and bottom bar):
 <ul>
   <li><code>Open .h5</code> - open an existing workspace using the system file picker.</li>
   <li><code>Convert Dataset</code> - open the dataset Conversion window.</li>
-  <li><code>New Multi-Workspace...</code> - create an empty multi-workspace container
+  <li><code>New Multi-Workspace</code> - create an empty multi-workspace container
       (<a href="#multi">Section 18</a>).</li>
   <li><code>UI Size</code> - quick access to the font scale setting.</li>
 </ul>
@@ -485,19 +487,19 @@ The menu bar appears once a workspace or multi-workspace is open. It has three m
 <h4>File</h4>
 <table>
 <tr><th>Item</th><th>What it does</th></tr>
-<tr><td><code>Convert Dataset...</code></td><td>Opens the Conversion screen (<a href="#data">Section 6.3</a>).</td></tr>
-<tr><td><code>Open Workspace (.h5)...</code></td><td>Opens an existing workspace in a new tab. Both single-dataset and multi-workspace files can be opened; the application detects which one it is.</td></tr>
+<tr><td><code>Convert Dataset</code></td><td>Opens the Conversion screen (<a href="#data">Section 6.3</a>).</td></tr>
+<tr><td><code>Open Workspace (.h5)</code></td><td>Opens an existing workspace in a new tab. Both single-dataset and multi-workspace files can be opened; the application detects which one it is.</td></tr>
 <tr><td><code>Close Workspace</code></td><td>Closes the active workspace tab. Only enabled while a workspace tab is focused.</td></tr>
 <tr><td><code>Save</code> <kbd>Ctrl</kbd>+<kbd>S</kbd></td><td>Saves everything that has unsaved changes: all open workspace tabs and all experiments.</td></tr>
-<tr><td><code>Save As...</code> <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd></td><td>Writes the active workspace to a new <code>.h5</code> file.</td></tr>
+<tr><td><code>Save As</code> <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd></td><td>Writes the active workspace to a new <code>.h5</code> file.</td></tr>
 <tr><td><code>Recent Datasets</code></td><td>Submenu with the most recently opened datasets. Entries whose file is missing are greyed out.</td></tr>
 </table>
 
 <h4>Settings</h4>
 <table>
 <tr><th>Item</th><th>What it does</th></tr>
-<tr><td><code>Display fps</code></td><td>Shows a small FPS counter in the top-right corner.</td></tr>
 <tr><td><code>Show timestamps</code></td><td>Appends the measurement time (<code>[hh:mm:ss]</code>) to file names in the Files panel, in the interferogram legend, and for precomputed spectra.</td></tr>
+<tr><td><code>Check for updates on startup</code></td><td>On by default. Looks for a newer release once a day when the application starts (<a href="#updates">Section 28</a>).</td></tr>
 <tr><td><code>Focus panels on hover</code></td><td>On by default. The docked panel under the mouse receives keyboard input (arrows, ESC, wheel) without a click; hovering changes input focus only and never switches between stacked dock tabs.</td></tr>
 <tr><td><code>Grid opacity</code></td><td>Slider that sets the brightness of plot grid lines, 0–100%. Applies to all plots.</td></tr>
 <tr><td><code>Restore layout</code></td><td>Rebuilds the default panel arrangement for the current tab.</td></tr>
@@ -508,7 +510,7 @@ The menu bar appears once a workspace or multi-workspace is open. It has three m
 
 <h4>Help</h4>
 <p>
-<code>User manual</code> opens this manual in the default system browser; the manual is embedded in the application, so it works without an internet connection. <code>About</code> shows infromation about the application.
+<code>User manual</code> opens this manual in the default system browser; the manual is embedded in the application, so it works without an internet connection. <code>Check for updates</code> looks for a newer release right away (<a href="#updates">Section 28</a>). <code>About</code> shows information about the application, including the version you are running.
 </p>
 
 <h3>5.2 Tabs</h3>
@@ -547,7 +549,7 @@ instead. Opening a file that is already open just activates its tab.
 <h3>Converting non-HDF5 data</h3>
 
 <p>
-Data that is not already in the h5 workspace format is converted with a converter script written in Python. If the converter follows the standard described in <a href="#converters">Section 26</a>, then it can be invoked from this window. The Conversion screen is opened from the Welcome screen (<code>Convert Dataset</code>) or from the menu (<code>File → Convert Dataset...</code>).
+Data that is not already in the h5 workspace format is converted with a converter script written in Python. If the converter follows the standard described in <a href="#converters">Section 26</a>, then it can be invoked from this window. The Conversion screen is opened from the Welcome screen (<code>Convert Dataset</code>) or from the menu (<code>File → Convert Dataset</code>).
 </p>
 
 <figure class="shot">
@@ -563,11 +565,11 @@ The <em>Setup</em> group configures where converters come from and which Python 
   <li><code>Converter repo URL</code> - location of the standard converter collection.
       Defaults to the official GitHub repository.</li>
   <li><code>Converter repo local destination</code> - where the collection is stored
-      locally. <code>Browse...</code> picks a folder.</li>
+      locally. <code>Browse</code> picks a folder.</li>
   <li><code>Update converters base</code> - clones the repository the first time, then pulls
       updates. Needs <code>git</code>; the detected version is shown below the button.</li>
   <li><code>Python interpreter</code> - interpreter used to run scripts, with a
-      <code>Browse...</code> button and a <code>Test</code> button. The detected Python and h5py versions are shown below the row when the probe succeeds.</li>
+      <code>Browse</code> button and a <code>Test</code> button. The detected Python and h5py versions are shown below the row when the probe succeeds.</li>
 </ul>
 
 <p>
@@ -593,7 +595,7 @@ window can accept any directory containing converter scripts instead of a repo.
 
 <p>
 The <code>Log</code> pane shows the last lines of converter output. It shares the height left below the action buttons evenly with the <code>Input format</code> pane, so both are half the column tall while a conversion runs; scroll either pane to see more. If the conversion fails, the reason is shown in the banner area, for example <code>Converter exited with code N</code> or
-<code>Converted file failed validation: ...</code>. Press <code>Exit</code> when you are done.
+<code>Converted file failed validation: &lt;reason&gt;</code>. Press <code>Exit</code> when you are done.
 </p>
 </section>
 <section class="page" id="spectrum-calc" data-chapter="Chapter 2 - Single-dataset processing">
@@ -1079,8 +1081,8 @@ Whenever an <code>.h5</code> is opened, the primary interface is presented to th
 
 <h3>18.1 Creating the multi-workspace archive and adding datasets</h3>
 <ul>
-  <li><strong>Create New empty multi-workspace</strong> - <code>New Multi-Workspace...</code> button on
-      the Welcome screen, or <code>Create Multi-Workspace...</code> button shown in the Session tab when a single dataset is open. The second option embeds the open dataset in the new archive straight away.</li>
+  <li><strong>Create New empty multi-workspace</strong> - <code>New Multi-Workspace</code> button on
+      the Welcome screen, or <code>Create Multi-Workspace</code> button shown in the Session tab when a single dataset is open. The second option embeds the open dataset in the new archive straight away.</li>
   <li><strong>Add new datasets</strong> - in the Datasets panel, press <code>+ Add Dataset</code>
       and pick an <code>.h5</code> file. A full copy is embedded. the original file is not
       linked and is never modified.</li>
@@ -1229,7 +1231,7 @@ Spectra from different expeirment may come with different absolute Y scales. A n
 <p>
 The experiment <code>Export</code> panel writes all displayed curves to a singe multi-column CSV file.
 Choose the X range - <code>all</code>, <code>current plot area</code>, or
-<code>manual</code> with min/max fields - then press <code>Export CSV...</code> and choose
+<code>manual</code> with min/max fields - then press <code>Export CSV</code> and choose
 a destination. The file contains one x/y column pair per curve, using the current unit. When
 the difference curve is enabled it is appended as an extra column pair. 
 </p>
@@ -1291,7 +1293,7 @@ residual/error curve between two transmittance or absorbance curves.
 <p>
 The experiment <code>Export</code> panel writes all displayed curves to a singe multi-column CSV file.
 Choose the X range - <code>all</code>, <code>current plot area</code>, or
-<code>manual</code> with min/max fields - then press <code>Export CSV...</code> and choose
+<code>manual</code> with min/max fields - then press <code>Export CSV</code> and choose
 a destination. The file contains one x/y column pair per curve, using the current unit and,
 for Absorbance, the selected Y mode. When the difference curve is enabled it is appended
 as an extra column pair. The tracking cursor and the draw-time curve decimation never affect exported
@@ -2448,16 +2450,45 @@ to block until completion. Redirected output
 </div>
 </section>
 
+<section class="page" id="updates" data-chapter="Application">
+<div class="page-chapter">Application</div>
+<h2>28. Automatic updates</h2>
+
+<p>
+FTS Data Explorer can check GitHub for a newer release and, if you agree, install it.
+</p>
+
+<p>
+The check is on by default and runs at startup, at most once a day. Switch it off with
+<code>Settings → Check for updates on startup</code>. You can also check at any time from
+<code>Help → Check for updates</code> or with the <code>Update</code> button on the Welcome screen.
+</p>
+
+<p>
+When a newer release is found, a dialog shows its version and offers the download. The binary is verified
+against the SHA-256 checksum published with that release before anything is installed, so a broken download
+is rejected. Installing swaps the executable and offers <code>Restart Now</code>, which relaunches the
+application.
+</p>
+
+<p>
+<code>Later</code> postpones the offer to the next check, while <code>Skip This Version</code> stops that
+release from being suggested again. Failures - no connection, a GitHub rate limit, a release without the
+expected file - are reported only for checks you started yourself; automatic checks stay silent and retry on
+a later start. Development builds never check automatically, but can be updated manually.
+</p>
+</section>
+
 <section class="page" id="literature" data-chapter="Appendix">
 <div class="page-chapter">Appendix</div>
-<h2>28. Literature and acknowledgments</h2>
+<h2>29. Literature and acknowledgments</h2>
 
 <p>
 The methods implemented in the application are based on the publications below. The
 software list and the funding acknowledgement are included.
 </p>
 
-<h3>28.1 Literature</h3>
+<h3>29.1 Literature</h3>
 <table>
 <tr><th>Topic</th><th>Reference</th></tr>
 <tr><td>Norton-Beer apodization windows</td><td>K. F. F. Ntokas, J. Ungermann, and M. Kaufmann, "Norton-Beer apodization and its Fourier transform," Journal of the Optical Society of America A, vol. 40, p. 2026, Nov. 2023.</td></tr>
@@ -2469,7 +2500,7 @@ software list and the funding acknowledgement are included.
 <tr><td>HITRAN database (gas absorption markers)</td><td>I. E. Gordon, L. S. Rothman, R. J. Hargreaves, F. M. Gomez, T. Bertin, C. Hill, et al., "The HITRAN2024 molecular spectroscopic database," J. Quant. Spectrosc. Radiat. Transfer 353, 109807 (2026). DOI: 10.1016/j.jqsrt.2026.109807</td></tr>
 </table>
 
-<h3>28.2 Third-party libraries</h3>
+<h3>29.2 Third-party libraries</h3>
 <table>
 <tr><th>Library</th><th>License</th><th>Project</th></tr>
 <tr><td>Dear ImGui</td><td>MIT</td><td><a href="https://github.com/ocornut/imgui">github.com/ocornut/imgui</a></td></tr>
@@ -2483,7 +2514,7 @@ software list and the funding acknowledgement are included.
 <tr><td>HDF5</td><td>BSD-3-Clause</td><td><a href="https://github.com/HDFGroup/hdf5">github.com/HDFGroup/hdf5</a></td></tr>
 </table>
 
-<h3>28.3 Funding acknowledgement</h3>
+<h3>29.3 Funding acknowledgement</h3>
 <p>
 This application is a universal tool developed for the TeraERC project (European Research
 Council grant no. 101117433, ERC Starting Grant). Views and opinions expressed are,

@@ -771,8 +771,7 @@ int main(int argc, char* argv[]) {
     }
     config.uiSize = appState.currentUiSize;
 
-    // Update config with current FPS setting before saving
-    config.showFPS = appState.showFPS;
+    // Update config with current UI-chrome settings before saving
     config.showTimestamps = appState.showTimestamps;
     config.hoverFocusPanels = appState.hoverFocusPanels;
     config.gridAlpha = appState.gridAlpha;

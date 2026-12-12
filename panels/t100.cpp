@@ -16,6 +16,8 @@
 #include <fstream>
 #include <sstream>
 #include <limits>
+#include <set>
+#include <string>
 #include <chrono>
 
 T100Spectrum::T100Spectrum()
@@ -1085,14 +1087,13 @@ void T100Spectrum::renderT100Contents(bool showTrackingCursor) {
     float rowRatios[2] = {plotHeight, stdPlotHeight};
     // Plot rect for the stale-warning overlay (main transmittance plot).
     ImVec2 mainPlotPos(0.0f, 0.0f), mainPlotSize(0.0f, 0.0f);
-    // The draw-time decimation caches are per file: drop the ones whose curve
-    // is gone (cachedTransX/Y are cleared on every recompute) so they can never
-    // outlive their sources.
-    for (auto it = transDecimate_.begin(); it != transDecimate_.end();) {
-        if (cachedTransX.find(it->first) == cachedTransX.end())
-            it = transDecimate_.erase(it);
-        else
-            ++it;
+    // The draw-time decimation caches are keyed by fileId (plus the fixed
+    // std-dev key): drop the ones whose curve is gone (cachedTransX/Y are
+    // cleared on every recompute) so they can never outlive their sources.
+    {
+        std::set<std::string> liveDecKeys{kStdDevDecKey};
+        for (const auto& entry : cachedTransX) liveDecKeys.insert(entry.first);
+        transDecimate_.prune(liveDecKeys);
     }
     plot.armPendingLimits(f);
     if (ImPlot::BeginSubplots(workspacePlotId("T100Stack").c_str(), rows, 1,
@@ -1123,7 +1124,7 @@ void T100Spectrum::renderT100Contents(bool showTrackingCursor) {
             // full resolution for the cursor, the workspace mirror and export).
             const DecimatedCurve curve = decimatePlotCurve(
                 xIt->second, yIt->second, displayFingerprint(yIt->second),
-                transDecimate_[fileId]);
+                transDecimate_, fileId);
             ImPlot::PlotLine(fileId.c_str(), curve.x, curve.y, curve.count, spec);
         }
 
@@ -1231,7 +1232,8 @@ void T100Spectrum::renderT100Contents(bool showTrackingCursor) {
         // Draw-time max-min decimation (display-only; cachedStdY stays full
         // resolution for the cursor).
         const DecimatedCurve stdCurve = decimatePlotCurve(
-            cachedStdX, cachedStdY, displayFingerprint(cachedStdY), stdDecimate_);
+            cachedStdX, cachedStdY, displayFingerprint(cachedStdY),
+            transDecimate_, kStdDevDecKey);
         ImPlot::PlotLine("##T100StdDevLine", stdCurve.x, stdCurve.y, stdCurve.count,
                          stdSpec);
 
@@ -1473,7 +1475,7 @@ void renderT100Panel() {
                 ImGui::InputText("Path##T100CsvPath", appState.active->t100.csvPathBuffer,
                                  sizeof(appState.active->t100.csvPathBuffer));
                 ImGui::SameLine();
-                if (ImGui::Button("Browse...##T100Browse")) {
+                if (ImGui::Button("Browse##T100Browse")) {
                     const char* filter = "*.csv";
                     const char* path = tinyfd_openFileDialog("Select Reference CSV", "", 1, &filter, "CSV Files", 0);
                     if (path) {

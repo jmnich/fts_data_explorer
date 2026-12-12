@@ -294,7 +294,7 @@ bool Spectrum::ensureSpectraFresh(const std::vector<std::string>& fileIds) {
     return !requested || anyUsable;
 }
 
-// Drop per-file draw-time state (display buffer + decimation cache) whose
+// Drop per-file draw-time state (display buffer + decimation caches) whose
 // source spectrum is no longer cached — see the call site in
 // renderSpectrumContents. Bounded by cachedSpectra, not by file-history.
 void Spectrum::pruneDisplayCaches() {
@@ -304,12 +304,7 @@ void Spectrum::pruneDisplayCaches() {
         else
             ++it;
     }
-    for (auto it = spectrumDecimate_.begin(); it != spectrumDecimate_.end();) {
-        if (cachedSpectra.find(it->first) == cachedSpectra.end())
-            it = spectrumDecimate_.erase(it);
-        else
-            ++it;
-    }
+    spectrumDecimate_.prune(cachedSpectra);   // same live keys as the buffers
 }
 
 void Spectrum::renderSpectrumContents(const std::vector<std::pair<std::string, std::vector<double>>>& primaryDetectors,
@@ -664,7 +659,7 @@ void Spectrum::renderSpectrumContents(const std::vector<std::pair<std::string, s
                 const long stamp = displayFingerprint(
                     plotData, plot.yScaleSelector * 2 + (detectorSensitivity > 0.0f ? 1 : 0));
                 const DecimatedCurve curve = decimatePlotCurve(
-                    frequencies, plotData, stamp, spectrumDecimate_[fileId]);
+                    frequencies, plotData, stamp, spectrumDecimate_, fileId);
                 ImPlot::PlotLine(fileId.c_str(), curve.x, curve.y, curve.count, plotSpecs[i]);
             }
 

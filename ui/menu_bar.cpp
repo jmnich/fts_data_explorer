@@ -22,10 +22,10 @@ void renderMainMenuBar(AppConfig& config, const std::string& configFilePath,
                 // File menu
                 if (ImGui::BeginMenu("File"))
                 {
-                    if (ImGui::MenuItem("Convert Dataset...")) {
+                    if (ImGui::MenuItem("Convert Dataset")) {
                         openConversionScreen(appState);
                     }
-                    if (ImGui::MenuItem("Open Workspace (.h5)...")) {
+                    if (ImGui::MenuItem("Open Workspace (.h5)")) {
                         std::string defaultFolder = appState.active
                             ? appState.active->currentDirectory : std::string();
                         if (appState.hasWorkspace())
@@ -52,7 +52,7 @@ void renderMainMenuBar(AppConfig& config, const std::string& configFilePath,
                         // (no throw from the request itself).
                         requestSaveEverything(appState);
                     }
-                    if (ImGui::MenuItem("Save As...", "Ctrl+Shift+S", false, appState.hasWorkspace())) {
+                    if (ImGui::MenuItem("Save As", "Ctrl+Shift+S", false, appState.hasWorkspace())) {
                         try {
                             saveWorkspaceAs(appState, window);
                         } catch (const std::exception& e) {
@@ -101,8 +101,6 @@ void renderMainMenuBar(AppConfig& config, const std::string& configFilePath,
                 // Settings menu
                 if (ImGui::BeginMenu("Settings"))
                 {
-                    // Display FPS toggle
-                    ImGui::MenuItem("Display fps", NULL, &appState.showFPS);
                     ImGui::MenuItem("Show timestamps", NULL, &appState.showTimestamps);
                     bool updateOnStart = updater::autoCheckEnabled();
                     if (ImGui::MenuItem("Check for updates on startup", nullptr,

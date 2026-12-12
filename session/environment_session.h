@@ -235,9 +235,11 @@ public:
     bool   gatheredDbValid_ = false;
     bool   gatheredDbNormalize_ = false;
     double gatheredDbRefMaxKey_ = 0.0;
-    // Draw-time max-min decimation caches, parallel to gatheredCurves_ (the
-    // drawn line is decimated; the sources are never touched).
-    std::vector<MinMaxDecimateCache> gatheredDecimate_;
+    // Draw-time max-min decimation caches for the gathered curves, keyed by
+    // curve POSITION (DecimationCacheSet::indexKey — see
+    // panels/minmax_decimation.{h,cpp}; the drawn lines are decimated, the
+    // sources are never touched).
+    DecimationCacheSet gatheredDecimate_;
     // Difference cache (A2): the public differenceX/Y ARE the cache value;
     // recompute only when the A1 signature or a difference/dB param changes.
     // Stats stay per-frame (view-window-dependent region mode).

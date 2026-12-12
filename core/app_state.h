@@ -195,8 +195,6 @@ struct AppState {
     // App-wide limits (identical across sessions, not per-workspace).
     const size_t MAX_SELECTABLE_FILES;
     
-    // FPS counter state
-    bool showFPS;
     // "Show timestamps" ribbon toggle (UI chrome; persisted in config). Effect
     // gated on hasWorkspace() — display-only, never written to the .h5.
     bool showTimestamps = false;
@@ -205,9 +203,6 @@ struct AppState {
     // without a click. Never switches dock tabs.
     bool hoverFocusPanels = true;
     float gridAlpha; // Grid opacity (0.0 = invisible, 1.0 = full)
-    float fps;
-    int frameCount;
-    float lastTime;
 
     // Idle rendering optimization
     std::atomic<bool> needsRedraw;

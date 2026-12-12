@@ -379,7 +379,6 @@ void setupApplication(AppConfig& config, GLFWwindow* window) {
     // Session defaults from config (M4.5: no session exists at startup — the
     // defaults are applied to each NEW workspace tab at creation instead,
     // see applySessionDefaults in workspace_session.cpp).
-    appState.showFPS = config.showFPS; // Load from config
     appState.showTimestamps = config.showTimestamps; // Load from config
     appState.hoverFocusPanels = config.hoverFocusPanels; // Load from config
     appState.gridAlpha = config.gridAlpha; // Load from config

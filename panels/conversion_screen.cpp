@@ -415,7 +415,7 @@ void renderConversionScreen(AppState& s) {
         // Measured reserve for the Browse button so it clears the column
         // border at any UI scale (a fixed reserve overflows when the font
         // grows; a -FLT_MIN fill would clip SameLine items entirely).
-        const float browseW = ImGui::CalcTextSize("Browse...").x
+        const float browseW = ImGui::CalcTextSize("Browse").x
                             + ImGui::GetStyle().FramePadding.x * 2.0f;
         // Columns get a fixed height that leaves room for the full-width Exit
         // below, so the modal never scrolls; only the converter list and the
@@ -484,7 +484,7 @@ void renderConversionScreen(AppState& s) {
         }
         ImGui::SameLine();
         ImGui::SetCursorPosY(rowTop);
-        if (ImGui::Button("Browse...##repoDir")) {
+        if (ImGui::Button("Browse##repoDir")) {
             std::string picked = FileBrowser::pickFolder(nullptr,
                                                          "Select converter repo destination");
             if (!picked.empty()) {
@@ -537,7 +537,7 @@ void renderConversionScreen(AppState& s) {
         }
         ImGui::SameLine();
         ImGui::SetCursorPosY(rowTop);
-        if (ImGui::Button("Browse...##pyPath")) {
+        if (ImGui::Button("Browse##pyPath")) {
             std::string picked = FileBrowser::showFileOpenDialog(
                 "Select Python interpreter", "Python interpreter", "*");
             if (!picked.empty()) {
@@ -695,7 +695,7 @@ void renderConversionScreen(AppState& s) {
         const bool inDeactivated = ImGui::IsItemDeactivatedAfterEdit();
         ImGui::SameLine();
         ImGui::SetCursorPosY(rowTop);
-        if (ImGui::Button("Browse...")) {
+        if (ImGui::Button("Browse")) {
             const ConverterDesc* sel = st.selectedIndex >= 0
                 && st.selectedIndex < static_cast<int>(converters.size())
                 ? &converters[st.selectedIndex] : nullptr;
@@ -745,7 +745,7 @@ void renderConversionScreen(AppState& s) {
         const bool outDeactivated = ImGui::IsItemDeactivatedAfterEdit();
         ImGui::SameLine();
         ImGui::SetCursorPosY(rowTop);
-        if (ImGui::Button("Browse...##out")) {
+        if (ImGui::Button("Browse##out")) {
             std::string picked = FileBrowser::pickFolder(nullptr, "Select output directory");
             if (!picked.empty())
                 snprintf(st.outputDirBuf, sizeof(st.outputDirBuf), "%s", picked.c_str());

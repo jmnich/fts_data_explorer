@@ -552,7 +552,7 @@ void renderWelcomeScreen(AppState& appState, AppConfig& config,
 
     // [New Multi-Workspace…]: empty multi-workspace .h5; only the Session tab
     // exists — start populating via its column (a).
-    if (ImGui::Button("New Multi-Workspace...", ImVec2(colW, 0))) {
+    if (ImGui::Button("New Multi-Workspace", ImVec2(colW, 0))) {
         std::string defaultFolder;
         if (std::filesystem::is_directory(config.lastWorkingDirectory))
             defaultFolder = config.lastWorkingDirectory;

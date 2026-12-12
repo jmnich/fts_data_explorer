@@ -355,6 +355,7 @@ add_executable(fts_data_explorer
     headless/headless.cpp
     panels/spectrum.cpp
     panels/spectral_plot.cpp
+    panels/minmax_decimation.cpp
     panels/average_spectrum.cpp
     panels/hitran_panel.cpp
     panels/snr_spectrum.cpp
@@ -507,6 +508,7 @@ add_executable(fts_session_roundtrip
     panels/interferogram_view.cpp
     panels/spectrum.cpp
     panels/spectral_plot.cpp
+    panels/minmax_decimation.cpp
     panels/average_spectrum.cpp
     panels/hitran_panel.cpp
     panels/snr_spectrum.cpp

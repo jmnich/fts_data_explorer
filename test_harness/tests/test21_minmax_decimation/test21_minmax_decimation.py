@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""Test 21: draw-time max-min decimation core (panels/minmax_decimation.h).
+"""Test 21: draw-time max-min decimation library
+(panels/minmax_decimation.{h,cpp}).
 
-Compiles and runs the standalone C++ assert test for the pure decimation core:
-single-spike preservation, per-chunk min/max band, original-index emission
-order, output budget, small-input passthrough, empty/1-point inputs, ascending
-and descending subrange location, and the (reuse + full invalidation) cache.
+Compiles and runs the standalone C++ assert test for the pure decimation
+library: single-spike preservation, per-chunk min/max band, original-index
+emission order, output budget, small-input passthrough, empty/1-point inputs,
+ascending and descending subrange location, the (reuse + full invalidation)
+single cache, the multi-curve DecimationCacheSet (two keys, warm reuse, prune /
+pruneIndexed / clear) and the content stamp (displayFingerprint).
 """
 import argparse, json, subprocess, sys, time
 from pathlib import Path
@@ -33,7 +36,10 @@ def main():
         return 2
 
     binary_out = workdir / "test_minmax_decimation"
-    cmd = ["g++", "-std=c++17", "-I.", "-Ipanels", str(cpp), "-o", str(binary_out)]
+    # Multi-file build (same pattern as test19): the decimation LIBRARY is
+    # panels/minmax_decimation.h + panels/minmax_decimation.cpp.
+    cmd = ["g++", "-std=c++17", "-I.", "-Ipanels", str(cpp),
+           "panels/minmax_decimation.cpp", "-o", str(binary_out)]
 
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60,

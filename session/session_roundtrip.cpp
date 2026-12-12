@@ -2517,12 +2517,13 @@ void test19_t100FullResInteractive() {
     std::printf("test19: live shift-select + wheel zoom at >50k points OK\n");
 }
 
-// Draw-time max-min decimation on a REAL ImPlot render (minmax_decimation.h +
-// decimatePlotCurve in spectral_plot.h). A 500k-sample interferogram must draw
-// a few points per pixel over the visible window — never the full 500k — while
-// the loaded arrays, the plot-X cache and the cursor's source arrays stay at
-// FULL resolution, and a zoom re-decimates to the narrower window. Also pins
-// that anti-aliasing is left ON (the >50k AA-disable is gone).
+// Draw-time max-min decimation on a REAL ImPlot render (library in
+// panels/minmax_decimation.{h,cpp} + decimatePlotCurve in spectral_plot.h).
+// A 500k-sample interferogram must draw a few points per pixel over the visible
+// window — never the full 500k — while the loaded arrays, the plot-X cache and
+// the cursor's source arrays stay at FULL resolution, and a zoom re-decimates
+// to the narrower window. Also pins that anti-aliasing is left ON (the >50k
+// AA-disable is gone).
 void test21_drawTimeDecimation() {
     std::printf("test21: draw-time max-min decimation (IFG render)...\n");
 
