@@ -11,6 +11,7 @@
 #include "implot.h"
 #include "apodization.h"
 #include "spectral_toolbox.h"
+#include "minmax_decimation.h"
 
 struct InterferogramData;
 class AppState;
@@ -22,6 +23,9 @@ public:
     std::vector<double> cachedSurfaceWavelengths;
     std::vector<double> cachedSurfaceTaus;
     std::vector<double> cachedSurfaceAllanVar;
+    // Draw-time max-min decimation cache for the 2D slice curve (display-only;
+    // the caches above stay full resolution).
+    MinMaxDecimateCache sliceDecimate_;
     int numSurfaceWavelengths;
     int numSurfaceTaus;
     int fileCount;

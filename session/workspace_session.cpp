@@ -35,7 +35,6 @@ void wireSessionPanels(AppState& s, WorkspaceSession& ws) {
 
 void applySessionDefaults(AppState& s, WorkspaceSession& ws) {
     if (!s.configPtr) return;
-    ws.enableDownsampling = s.configPtr->enableDownsampling;
     ws.autoFitYAxis = s.configPtr->autoFitYAxis;
     ws.showPeakIndicators = s.configPtr->showPeakIndicators;
     const std::string& wd = s.configPtr->lastWorkingDirectory;

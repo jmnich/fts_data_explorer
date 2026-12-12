@@ -501,11 +501,10 @@ void applyPanelViewState(WorkspaceSession& ws, const nlohmann::json& vs) {
             ws.pendingIfgXRestore = true;
             ws.ifgRestoreAxisBase = ws.xAxisBase;
             ws.ifgRestoreMaxAtZero = ws.maxAtZero;
-            // Saved under the decimation that was active at capture; a config
-            // change between sessions must make the guard reject the window.
-            // Older files lack the key — fall back to the current value.
-            ws.ifgRestoreDownsampling = viewBool(vs, "interferogramView",
-                                                 "enableDownsampling", ws.enableDownsampling);
+            // The legacy "interferogramView.enableDownsampling" key (written by
+            // older builds) is deliberately ignored: display decimation is now
+            // always on and draw-time, so a saved window has no decimation
+            // dependency left.
         }
     }
 }
@@ -647,12 +646,12 @@ nlohmann::json viewStateJson(const WorkspaceSession& ws) {
             {{"num", std::string(ws.t100.energyRatioNumC)}, {"den", std::string(ws.t100.energyRatioDenC)}}
         })}
     };
-    // Interferogram View X window (spec §8.0). enableDownsampling records the
-    // decimation the sample-index window was captured under, so the restore
-    // guard can reject it after a config change.
+    // Interferogram View X window (spec §8.0). The axis convention is captured
+    // by the neighbouring keys; the legacy "enableDownsampling" key is no longer
+    // written (display decimation is always on and draw-time only) and old files
+    // that still carry it are read-and-ignored.
     j["interferogramView"] = {
-        {"zoomRange", {{"min", ws.last_x_min}, {"max", ws.last_x_max}}},
-        {"enableDownsampling", ws.enableDownsampling}
+        {"zoomRange", {{"min", ws.last_x_min}, {"max", ws.last_x_max}}}
     };
     return j;
 }

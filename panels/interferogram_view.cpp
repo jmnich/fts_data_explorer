@@ -7,6 +7,7 @@
 #include "apodization.h"
 #include "workspace_reader.h"
 #include "cursor_overlay.h"
+#include "spectral_plot.h"   // decimatePlotCurve / displayFingerprint
 #include "hdf/workspace.h"
 #include <imgui.h>
 #include "implot.h"
@@ -76,18 +77,17 @@ void renderInterferogramPanel() {
             appState.requestViewChangeRedraw();
         }
 
-        // A restored window is only meaningful in the axis convention and data
-        // decimation it was captured under. If any of these changed before the
-        // first data-bearing render (hidden dock tab + user toggle), drop the
-        // latch so the autoscale owns the view instead of applying a stale
-        // frame. A forced X refit beats the restore outright — otherwise the
-        // !pendingIfgXRestore guard below would skip the branch that clears
-        // forceXAutofit and strand it for the next frame.
+        // A restored window is only meaningful in the axis convention it was
+        // captured under. If that changed before the first data-bearing render
+        // (hidden dock tab + user toggle), drop the latch so the autoscale owns
+        // the view instead of applying a stale frame. A forced X refit beats the
+        // restore outright — otherwise the !pendingIfgXRestore guard below would
+        // skip the branch that clears forceXAutofit and strand it for the next
+        // frame.
         if (appState.active->pendingIfgXRestore &&
             (appState.active->forceXAutofit ||
              appState.active->xAxisBase != appState.active->ifgRestoreAxisBase ||
-             appState.active->maxAtZero != appState.active->ifgRestoreMaxAtZero ||
-             appState.active->enableDownsampling != appState.active->ifgRestoreDownsampling)) {
+             appState.active->maxAtZero != appState.active->ifgRestoreMaxAtZero)) {
             appState.active->pendingIfgXRestore = false;
         }
         
@@ -116,17 +116,6 @@ void renderInterferogramPanel() {
                     peakPositions.push_back(
                         cachedPeakIdx(*appState.active, i, appState.active->selectedFilenames[i]));
             }
-            // Map raw peak index to downsampled space for sample-mode X-axis shifts
-            auto getDsPeak = [&](size_t i) -> size_t {
-                if (!appState.active->enableDownsampling || i >= appState.active->rawDataCache.size()) return peakPositions[i];
-                const auto& rawPrim = appState.active->rawDataCache[i].primaryDetector;
-                if (rawPrim.empty()) return peakPositions[i];
-                size_t rs = rawPrim.size();
-                size_t ls = appState.active->loadedData[i].primaryDetector.size();
-                if (rs <= ls || ls == 0) return peakPositions[i];
-                return static_cast<size_t>(static_cast<double>(peakPositions[i]) * ls / rs + 0.5);
-            };
-
             // Cached plotted-X accessor: returns file i's ref/prim X arrays
             // under the current axis conventions, rebuilding once per (file,
             // convention) change — the old code rebuilt both arrays for both
@@ -149,7 +138,6 @@ void renderInterferogramPanel() {
                 if (e.rev == ws.ifgViewRevision &&
                     e.axisBase == ws.xAxisBase &&
                     e.maxAtZero == ws.maxAtZero &&
-                    e.downsampling == ws.enableDownsampling &&
                     e.laserWavelength == ws.hilbertCacheLaserWavelength &&
                     e.correctionMethod == ws.hilbertCacheMethod &&
                     e.prominence == ws.hilbertCacheProminence &&
@@ -166,7 +154,6 @@ void renderInterferogramPanel() {
                 e.rev = ws.ifgViewRevision;
                 e.axisBase = ws.xAxisBase;
                 e.maxAtZero = ws.maxAtZero;
-                e.downsampling = ws.enableDownsampling;
                 e.laserWavelength = ws.hilbertCacheLaserWavelength;
                 e.correctionMethod = ws.hilbertCacheMethod;
                 e.prominence = ws.hilbertCacheProminence;
@@ -180,8 +167,10 @@ void renderInterferogramPanel() {
                 e.hilbSize = hilbSize;
                 e.refX.clear();
                 e.primX.clear();
+                e.decRef = MinMaxDecimateCache();
+                e.decPrim = MinMaxDecimateCache();
                 if (ws.xAxisBase == 1) {
-                    // OPD mode: map downsampled index to the full-res OPD
+                    // OPD mode: map the plotted index onto the full-res OPD
                     // cache proportionally; without a hilbert entry nothing
                     // is plotted (as before — no index fallback).
                     if (hasHilb) {
@@ -213,8 +202,8 @@ void renderInterferogramPanel() {
                     }
                 } else {
                     // Sample-num mode: index X (the old implicit xscale=1
-                    // plot); max at zero shifts by the ds-space peak.
-                    const int peak = ws.maxAtZero ? static_cast<int>(getDsPeak(i)) : 0;
+                    // plot); max at zero shifts by the peak index.
+                    const int peak = ws.maxAtZero ? static_cast<int>(peakPositions[i]) : 0;
                     {
                         const auto& refData = ws.loadedData[i].referenceDetector;
                         const size_t n = std::min(ref_end, refData.size());
@@ -422,9 +411,11 @@ void renderInterferogramPanel() {
             }
 
             // Shared tracking cursor: reuse the workspace cursor flag (Ctrl+Q /
-            // the Spectrum panel toggle). The cursor X arrays point into the
-            // plot-X cache below — no per-frame copies (full-res semantics
-            // preserved: the cursor reads exactly what the plot draws).
+            // the Spectrum panel toggle). The cursor X/Y arrays are the
+            // FULL-RESOLUTION plotted arrays (the plot-X cache below + the
+            // loaded detectors) — no per-frame copies. The plot line itself is
+            // drawn from a decimated frame-local buffer, so the cursor must not
+            // read what is drawn: nearestIndex works on exact full-res values.
             const bool cursorOn = appState.active->spectrum.showTrackingCursor;
             std::vector<const std::vector<double>*> refCursorX(appState.active->loadedData.size(), nullptr);
             std::vector<const std::vector<double>*> primCursorX(appState.active->loadedData.size(), nullptr);
@@ -434,9 +425,6 @@ void renderInterferogramPanel() {
                 if (hasRef) {
                 // Reference detector plot (top)
                 ImPlotFlags ref_flags = ImPlotFlags_NoTitle | ImPlotFlags_NoLegend;
-                if (appState.active->dataLoaded && appState.active->loadedData[0].referenceDetector.size() > 50000) {
-                    ref_flags |= ImPlotFlags_NoInputs; // Only disable inputs for large datasets
-                }
                 // Never show crosshairs
                 {
                     ImVec4 refGridCol = ImPlot::GetStyle().Colors[ImPlotCol_AxisGrid];
@@ -456,15 +444,11 @@ void renderInterferogramPanel() {
                     }
                     const char* refXLabel = (appState.active->xAxisBase == 1) ? "OPD [\xC2\xB5m]" : "Sample num";
                     ImPlot::SetupAxes(refXLabel, "Voltage [V]", ImPlotAxisFlags_NoTickMarks, y_flags);
-                    // Conditionally optimize grid rendering for large datasets
-                    if (appState.active->dataLoaded && appState.active->loadedData[0].referenceDetector.size() > 50000) {
-                        ImPlot::PushStyleColor(ImPlotCol_AxisGrid, ImVec4(0.6f, 0.6f, 0.6f, 0.75f * appState.gridAlpha));
-                        // Optimize by reducing grid line rendering overhead for large datasets
-                    }
+
 
                     if ((appState.active->shouldAutoscale || appState.active->forceXAutofit)
                         && !appState.active->pendingIfgXRestore) {
-                        // Set initial view to show all data when new data is loaded or when downsampling is toggled
+                        // Set initial view to show all data when new data is loaded
                         if (appState.active->xAxisBase == 1 && appState.active->dataLoaded) {
                             double xMin = std::numeric_limits<double>::max();
                             double xMax = std::numeric_limits<double>::lowest();
@@ -490,7 +474,7 @@ void renderInterferogramPanel() {
                                 double xMax = std::numeric_limits<double>::lowest();
                                 for (size_t i = 0; i < appState.active->loadedData.size(); i++) {
                                     double N = static_cast<double>(appState.active->loadedData[i].referenceDetector.size());
-                                    double off = static_cast<double>(getDsPeak(i));
+                                    double off = static_cast<double>(peakPositions[i]);
                                     xMin = std::min(xMin, -off);
                                     xMax = std::max(xMax, N - 1.0 - off);
                                 }
@@ -528,7 +512,7 @@ void renderInterferogramPanel() {
                                 }
                             } else if (appState.active->maxAtZero && !peakPositions.empty()) {
                                 double N = static_cast<double>(appState.active->loadedData[0].referenceDetector.size());
-                                double off = static_cast<double>(getDsPeak(0));
+                                double off = static_cast<double>(peakPositions[0]);
                                 xMin = -off;
                                 xMax = N - 1.0 - off;
                             } else {
@@ -562,9 +546,16 @@ void renderInterferogramPanel() {
                                     // Cached plotted X (OPD / shifted sample num /
                                     // plain index — mirrors the old per-frame
                                     // construction; empty = nothing plotted).
-                                    const auto& e = plotXFor(i, appState.active->selectedFilenames[i]);
+                                    auto& e = plotXFor(i, appState.active->selectedFilenames[i]);
                                     if (!e.refX.empty()) {
-                                        ImPlot::PlotLine("", e.refX.data(), &refData[ref_start], static_cast<int>(e.refX.size()), plotSpecs[i]);
+                                        // Draw-time max-min decimation: e.refX /
+                                        // refData stay full resolution, so the
+                                        // tracking cursor below reads exact
+                                        // values while the line draws ~4 pts/px.
+                                        const DecimatedCurve curve = decimatePlotCurve(
+                                            e.refX, refData, displayFingerprint(refData),
+                                            e.decRef);
+                                        ImPlot::PlotLine("", curve.x, curve.y, curve.count, plotSpecs[i]);
                                         if (cursorOn) refCursorX[i] = &e.refX;
                                     }
                                 }
@@ -583,19 +574,12 @@ void renderInterferogramPanel() {
                             const auto& ref = (i < appState.active->rawDataCache.size() && !appState.active->rawDataCache[i].referenceDetector.empty())
                                 ? appState.active->rawDataCache[i].referenceDetector
                                 : appState.active->loadedData[i].referenceDetector;
-                            double dsScale = 1.0;
-                            if (appState.active->enableDownsampling && i < appState.active->rawDataCache.size() && !appState.active->rawDataCache[i].referenceDetector.empty()) {
-                                size_t rawSize = appState.active->rawDataCache[i].referenceDetector.size();
-                                size_t loadedSize = appState.active->loadedData[i].referenceDetector.size();
-                                if (rawSize > loadedSize && loadedSize > 0)
-                                    dsScale = static_cast<double>(loadedSize) / rawSize;
-                            }
-                            int xOffset = (appState.active->maxAtZero && i < peakPositions.size()) ? static_cast<int>(getDsPeak(i)) : 0;
+                            int xOffset = (appState.active->maxAtZero && i < peakPositions.size()) ? static_cast<int>(peakPositions[i]) : 0;
                             std::vector<double> mx(pit->second.size());
                             std::vector<double> my(pit->second.size());
                             for (size_t j = 0; j < pit->second.size(); j++) {
                                 size_t idx = pit->second[j];
-                                mx[j] = static_cast<double>(idx) * dsScale - xOffset;
+                                mx[j] = static_cast<double>(idx) - xOffset;
                                 my[j] = ref[idx];
                             }
                             ImPlotSpec pkSpec;
@@ -682,9 +666,6 @@ void renderInterferogramPanel() {
                     appState.active->last_ref_y_min = static_cast<float>(ImPlot::GetPlotLimits().Y.Min);
                     appState.active->last_ref_y_max = static_cast<float>(ImPlot::GetPlotLimits().Y.Max);
                     ImPlot::EndPlot();
-                    if (appState.active->dataLoaded && appState.active->loadedData[0].referenceDetector.size() > 50000) {
-                        ImPlot::PopStyleColor(); // Pop grid color only if we pushed it
-                    }
                 }
                 ImPlot::PopStyleColor(); // Restore original grid color
                 } // end of hasRef block
@@ -692,9 +673,6 @@ void renderInterferogramPanel() {
                 
                 // Primary detector plot (bottom)
                 ImPlotFlags prim_flags = ImPlotFlags_NoTitle;
-                if (appState.active->dataLoaded && appState.active->loadedData[0].primaryDetector.size() > 50000) {
-                    prim_flags |= ImPlotFlags_NoInputs; // Only disable inputs for large datasets
-                }
 
                 // Never show crosshairs
                 {
@@ -714,12 +692,6 @@ void renderInterferogramPanel() {
                     const char* primXLabel = (appState.active->xAxisBase == 1) ? "OPD [\xC2\xB5m]" : "Sample num";
                     ImPlot::SetupAxes(primXLabel, "Voltage [V]", ImPlotAxisFlags_NoTickMarks, y_flags);
 
-                    // Conditionally optimize grid rendering for large datasets
-                    if (appState.active->dataLoaded && appState.active->loadedData[0].primaryDetector.size() > 50000) {
-                        ImPlot::PushStyleColor(ImPlotCol_AxisGrid, ImVec4(0.6f, 0.6f, 0.6f, 0.75f * appState.gridAlpha));
-                        // Optimize by reducing grid line rendering overhead for large datasets
-                    }
-
                     // Only apply arrow key navigation when main window is focused
                     if (isMainWindowFocused) {
                         if(appState.active->leftArrowHandleFlag) {
@@ -735,7 +707,7 @@ void renderInterferogramPanel() {
 
                     if ((appState.active->shouldAutoscale || appState.active->forceXAutofit)
                         && !appState.active->pendingIfgXRestore) {
-                        // Set initial view to show all data when new data is loaded or when downsampling is toggled
+                        // Set initial view to show all data when new data is loaded
                         if (appState.active->xAxisBase == 1 && appState.active->dataLoaded) {
                             double xMin = std::numeric_limits<double>::max();
                             double xMax = std::numeric_limits<double>::lowest();
@@ -760,7 +732,7 @@ void renderInterferogramPanel() {
                                 double xMax = std::numeric_limits<double>::lowest();
                                 for (size_t i = 0; i < appState.active->loadedData.size(); i++) {
                                     double N = static_cast<double>(appState.active->loadedData[i].primaryDetector.size());
-                                    double off = static_cast<double>(getDsPeak(i));
+                                    double off = static_cast<double>(peakPositions[i]);
                                     xMin = std::min(xMin, -off);
                                     xMax = std::max(xMax, N - 1.0 - off);
                                 }
@@ -794,7 +766,7 @@ void renderInterferogramPanel() {
                                 }
                             } else if (appState.active->maxAtZero && !peakPositions.empty()) {
                                 double N = static_cast<double>(appState.active->loadedData[0].primaryDetector.size());
-                                double off = static_cast<double>(getDsPeak(0));
+                                double off = static_cast<double>(peakPositions[0]);
                                 xMin = -off;
                                 xMax = N - 1.0 - off;
                             } else {
@@ -824,9 +796,15 @@ void renderInterferogramPanel() {
                                 const auto& primData = appState.active->loadedData[i].primaryDetector;
                                 if (ref_start < primData.size()) {
                                     // Cached plotted X — see the reference plot note.
-                                    const auto& e = plotXFor(i, appState.active->selectedFilenames[i]);
+                                    auto& e = plotXFor(i, appState.active->selectedFilenames[i]);
                                     if (!e.primX.empty()) {
-                                        ImPlot::PlotLine("", e.primX.data(), &primData[ref_start], static_cast<int>(e.primX.size()), plotSpecs[i]);
+                                        // Draw-time max-min decimation — see the
+                                        // reference plot note (sources stay
+                                        // full resolution for the cursor).
+                                        const DecimatedCurve curve = decimatePlotCurve(
+                                            e.primX, primData, displayFingerprint(primData),
+                                            e.decPrim);
+                                        ImPlot::PlotLine("", curve.x, curve.y, curve.count, plotSpecs[i]);
                                         if (cursorOn) primCursorX[i] = &e.primX;
                                     }
                                 }
@@ -874,17 +852,40 @@ void renderInterferogramPanel() {
                                                 overlayX[j] = hilbX[idx];
                                             }
                                         }
-                                        ImPlot::PlotLine("##ApodWindow", overlayX.data(), window.data(), static_cast<int>(window.size()), windowSpec);
+                                        // Draw-time max-min decimation (the window
+                                        // array itself is a per-frame local).
+                                        const DecimatedCurve curve = decimatePlotCurve(
+                                            overlayX, window, displayFingerprint(window),
+                                            appState.active->ifgApodDecimate);
+                                        ImPlot::PlotLine("##ApodWindow", curve.x, curve.y,
+                                                         curve.count, windowSpec);
                                     }
                                 } else if (appState.active->maxAtZero && !peakPositions.empty()) {
                                     std::vector<double> shiftedX(window.size());
-                                    int peak = static_cast<int>(getDsPeak(0));
+                                    int peak = static_cast<int>(peakPositions[0]);
                                     for (size_t j = 0; j < window.size(); j++)
                                         shiftedX[j] = static_cast<double>(static_cast<int>(j) - peak);
-                                    ImPlot::PlotLine("##ApodWindow", shiftedX.data(), window.data(), static_cast<int>(window.size()), windowSpec);
+                                    const DecimatedCurve curve = decimatePlotCurve(
+                                        shiftedX, window, displayFingerprint(window),
+                                        appState.active->ifgApodDecimate);
+                                    ImPlot::PlotLine("##ApodWindow", curve.x, curve.y,
+                                                     curve.count, windowSpec);
                                 } else {
-                                    ImPlot::PlotLine("##ApodWindow", window.data(), static_cast<int>(window.size()),
-                                                     1.0, 0.0, windowSpec);
+                                    // Sample-num X: the index ramp is cached in
+                                    // the session (re-allocating a full-length
+                                    // ramp per frame would be pure churn).
+                                    std::vector<double>& indexX =
+                                        appState.active->ifgApodIndexX;
+                                    if (indexX.size() != window.size()) {
+                                        indexX.resize(window.size());
+                                        for (size_t j = 0; j < window.size(); j++)
+                                            indexX[j] = static_cast<double>(j);
+                                    }
+                                    const DecimatedCurve curve = decimatePlotCurve(
+                                        indexX, window, displayFingerprint(window),
+                                        appState.active->ifgApodDecimate);
+                                    ImPlot::PlotLine("##ApodWindow", curve.x, curve.y,
+                                                     curve.count, windowSpec);
                                 }
                             }
                         }
@@ -962,23 +963,12 @@ void renderInterferogramPanel() {
                                             GetAccentBase(StringToAccentColor(appState.currentAccentColor)));
                     }
                     
-                    // Add "LARGE DATA" indicator for large datasets (>50k points)
-                    if (appState.active->dataLoaded && appState.active->loadedData[0].primaryDetector.size() > 50000) {
-                        // Use ImPlot's annotation system for reliable positioning
-                        // Position at top-right of plot with small offset
-                        ImPlot::Annotation(ImPlot::GetPlotLimits().X.Max, ImPlot::GetPlotLimits().Y.Max, 
-                                         ImVec4(1.0f, 1.0f, 1.0f, 1.0f), ImVec2(-10, 10), true, "LARGE DATA");
-                    }
-                    
                     appState.active->last_x_max = ImPlot::GetPlotLimits().X.Max;
                     appState.active->last_x_min = ImPlot::GetPlotLimits().X.Min;
                     appState.active->last_prim_y_min = static_cast<float>(ImPlot::GetPlotLimits().Y.Min);
                     appState.active->last_prim_y_max = static_cast<float>(ImPlot::GetPlotLimits().Y.Max);
 
                     ImPlot::EndPlot();
-                    if (appState.active->dataLoaded && appState.active->loadedData[0].primaryDetector.size() > 50000) {
-                        ImPlot::PopStyleColor(); // Pop grid color only if we pushed it
-                    }
                 }
                 ImPlot::PopStyleColor(); // Restore original grid color
                 
@@ -1132,144 +1122,7 @@ void renderInterferogramConfigPanel() {
                                    "on##IfgCursorOn", "off##IfgCursorOff"))
                 appState.needsRedraw = true;
 
-            // Row 5: Downsample (off / on)
-            ImGui::Text("Downsample");
-            ImGui::SameLine();
-            const bool dsOff = !appState.active->enableDownsampling;
-            const bool dsOn  =  appState.active->enableDownsampling;
-
-            ImGui::PushStyleColor(ImGuiCol_Button,        cfgBtnColors[dsOff ? 1 : 0]);
-            ImGui::PushStyleColor(ImGuiCol_ButtonHovered,  dsOff ? cfgBtnColors[1] : ImGui::GetStyleColorVec4(ImGuiCol_ButtonHovered));
-            ImGui::PushStyleColor(ImGuiCol_ButtonActive,   cfgBtnColors[1]);
-            if (ImGui::Button("off##DsOff")) {
-                if (appState.active->enableDownsampling) {
-                    appState.active->enableDownsampling = false;
-                    appState.active->touchIfgView();
-                    appState.active->hilbertXCache.clear();
-                    appState.active->peakPositionsCache.clear();
-                    if (appState.active->dataLoaded) {
-                        // Reload all selected files with new downsampling setting
-                        std::vector<InterferogramData> reloadedData;
-                        for (const auto& filePath : appState.active->selectedFiles) {
-                            try {
-                                InterferogramData data = loadInterferogram(appState, filePath);
-                                if (appState.active->enableDownsampling && data.referenceDetector.size() > appState.maxPointsBeforeDownsampling) {
-                                    size_t localDownsampleFactor = data.referenceDetector.size() / appState.maxPointsBeforeDownsampling + 1;
-                                    size_t origSize = data.referenceDetector.size();
-                                    std::vector<double> downsampledRef, downsampledPrim;
-                                    for (size_t j = 0; j < data.referenceDetector.size(); j += localDownsampleFactor) {
-                                        downsampledRef.push_back(data.referenceDetector[j]);
-                                        downsampledPrim.push_back(data.primaryDetector[j]);
-                                    }
-                                    // Decimate opdAxis to match: in OPD mode the
-                                    // X axis is built from opdAxis, so it must track
-                                    // the decimated detector length.
-                                    if (!data.opdAxis.empty() && data.opdAxis.size() == origSize) {
-                                        std::vector<double> downsampledOpd;
-                                        downsampledOpd.reserve(downsampledRef.size());
-                                        for (size_t j = 0; j < data.opdAxis.size(); j += localDownsampleFactor)
-                                            downsampledOpd.push_back(data.opdAxis[j]);
-                                        data.opdAxis = std::move(downsampledOpd);
-                                    }
-                                    data.referenceDetector = downsampledRef;
-                                    data.primaryDetector = downsampledPrim;
-                                }
-                                reloadedData.push_back(data);
-                            } catch (const std::exception& e) {
-                                std::cerr << "Error reloading file: " << e.what() << std::endl;
-                            }
-                        }
-                        if (!reloadedData.empty()) {
-                            appState.active->loadedData = reloadedData;
-                            appState.active->rawDataCache.clear();
-                            size_t reloadedIdx = 0;
-                            for (const auto& file : appState.active->selectedFiles) {
-                                try {
-                                    InterferogramData rawData = loadInterferogram(appState, file);
-                                    appState.active->rawDataCache.push_back(rawData);
-                                } catch (const std::exception& e) {
-                                    std::cerr << "Error reloading raw data: " << e.what() << std::endl;
-                                    if (reloadedIdx < reloadedData.size())
-                                        appState.active->rawDataCache.push_back(reloadedData[reloadedIdx]);
-                                }
-                                reloadedIdx++;
-                            }
-                            appState.active->zoomRange = {0, 0};
-                            appState.active->shouldAutoscale = true;
-                            appState.active->forceXAutofit = true;
-                        }
-                    }
-                    appState.requestViewChangeRedraw();
-                }
-            }
-            ImGui::PopStyleColor(3);
-            ImGui::SameLine(0.0f, 0.0f);
-
-            ImGui::PushStyleColor(ImGuiCol_Button,        cfgBtnColors[dsOn ? 1 : 0]);
-            ImGui::PushStyleColor(ImGuiCol_ButtonHovered,  dsOn ? cfgBtnColors[1] : ImGui::GetStyleColorVec4(ImGuiCol_ButtonHovered));
-            ImGui::PushStyleColor(ImGuiCol_ButtonActive,   cfgBtnColors[1]);
-            if (ImGui::Button("on##DsOn")) {
-                if (!appState.active->enableDownsampling) {
-                    appState.active->enableDownsampling = true;
-                    appState.active->touchIfgView();
-                    appState.active->hilbertXCache.clear();
-                    appState.active->peakPositionsCache.clear();
-                    if (appState.active->dataLoaded) {
-                        // Reload all selected files with new downsampling setting
-                        std::vector<InterferogramData> reloadedData;
-                        for (const auto& filePath : appState.active->selectedFiles) {
-                            try {
-                                InterferogramData data = loadInterferogram(appState, filePath);
-                                if (appState.active->enableDownsampling && data.referenceDetector.size() > appState.maxPointsBeforeDownsampling) {
-                                    size_t localDownsampleFactor = data.referenceDetector.size() / appState.maxPointsBeforeDownsampling + 1;
-                                    size_t origSize = data.referenceDetector.size();
-                                    std::vector<double> downsampledRef, downsampledPrim;
-                                    for (size_t j = 0; j < data.referenceDetector.size(); j += localDownsampleFactor) {
-                                        downsampledRef.push_back(data.referenceDetector[j]);
-                                        downsampledPrim.push_back(data.primaryDetector[j]);
-                                    }
-                                    // Decimate opdAxis to match.
-                                    if (!data.opdAxis.empty() && data.opdAxis.size() == origSize) {
-                                        std::vector<double> downsampledOpd;
-                                        downsampledOpd.reserve(downsampledRef.size());
-                                        for (size_t j = 0; j < data.opdAxis.size(); j += localDownsampleFactor)
-                                            downsampledOpd.push_back(data.opdAxis[j]);
-                                        data.opdAxis = std::move(downsampledOpd);
-                                    }
-                                    data.referenceDetector = downsampledRef;
-                                    data.primaryDetector = downsampledPrim;
-                                }
-                                reloadedData.push_back(data);
-                            } catch (const std::exception& e) {
-                                std::cerr << "Error reloading file: " << e.what() << std::endl;
-                            }
-                        }
-                        if (!reloadedData.empty()) {
-                            appState.active->loadedData = reloadedData;
-                            appState.active->rawDataCache.clear();
-                            size_t reloadedIdx = 0;
-                            for (const auto& file : appState.active->selectedFiles) {
-                                try {
-                                    InterferogramData rawData = loadInterferogram(appState, file);
-                                    appState.active->rawDataCache.push_back(rawData);
-                                } catch (const std::exception& e) {
-                                    std::cerr << "Error reloading raw data: " << e.what() << std::endl;
-                                    if (reloadedIdx < reloadedData.size())
-                                        appState.active->rawDataCache.push_back(reloadedData[reloadedIdx]);
-                                }
-                                reloadedIdx++;
-                            }
-                            appState.active->zoomRange = {0, 0};
-                            appState.active->shouldAutoscale = true;
-                            appState.active->forceXAutofit = true;
-                        }
-                    }
-                    appState.requestViewChangeRedraw();
-                }
-            }
-            ImGui::PopStyleColor(3);
-
-            // Row 6: X correction (Hilbert / Peaks) — only when feature is available
+            // Row 5: X correction (Hilbert / Peaks) — only when feature is available
             const bool canPeakFind = !appState.active->datasetInfo.axisIsCorrected && appState.active->datasetInfo.hasReferenceChannel;
             if (canPeakFind) {
                 ImGui::Text("X correction");

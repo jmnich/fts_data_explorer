@@ -79,6 +79,29 @@ bool parseVersionTag(const std::string& tag, ParsedVersion& out) {
     return true;
 }
 
+bool parseLocalVersion(const std::string& appVersion, ParsedVersion& out) {
+    // Trim surrounding whitespace, then keep only the part before the first
+    // space: dev builds report "26.11.0 (dev)", releases "26.11.0".
+    std::size_t begin = 0;
+    std::size_t end = appVersion.size();
+    while (begin < end &&
+           std::isspace(static_cast<unsigned char>(appVersion[begin])) != 0) {
+        ++begin;
+    }
+    while (end > begin &&
+           std::isspace(static_cast<unsigned char>(appVersion[end - 1])) != 0) {
+        --end;
+    }
+    if (begin >= end) {
+        return false;
+    }
+    std::size_t cut = appVersion.find(' ', begin);
+    if (cut == std::string::npos || cut > end) {
+        cut = end;
+    }
+    return parseVersionTag(appVersion.substr(begin, cut - begin), out);
+}
+
 int compareVersions(const ParsedVersion& a, const ParsedVersion& b) {
     if (a.yy != b.yy) {
         return a.yy < b.yy ? -1 : 1;

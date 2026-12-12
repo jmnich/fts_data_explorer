@@ -31,11 +31,14 @@ public:
 
     std::map<std::string, std::vector<double>> cachedTransX;
     std::map<std::string, std::vector<double>> cachedTransY;
+    // Draw-time max-min decimation caches, parallel to the display caches above
+    // (which stay full resolution — decimation exists only in the drawn buffers).
+    std::map<std::string, MinMaxDecimateCache> transDecimate_;
     bool transmittanceAvailable;
 
     // Full-resolution transmittance curves for the workspace mirror. The T100
-    // panel behaves like the Spectrum view (no display downsampling): the
-    // display caches above hold the same full-resolution curves. The
+    // display caches above hold the same full-resolution curves (decimation is
+    // draw-time only — see minmax_decimation.h). The
     // duplication is intentional — the mirror is the workspace member's
     // source of truth: the t100 member must persist FULL resolution (the
     // batch engine writes full-res), so wsUpsertT100FromPanel reads these maps
@@ -68,6 +71,8 @@ public:
     int stdProgressCurrent;
     std::vector<double> cachedStdX;
     std::vector<double> cachedStdY;
+    // Draw-time decimation cache for the std-dev curve (display-only).
+    MinMaxDecimateCache stdDecimate_;
 
     bool ratioStatsAvailable;
     double ratioAvgA, ratioAvgB, ratioAvgC;

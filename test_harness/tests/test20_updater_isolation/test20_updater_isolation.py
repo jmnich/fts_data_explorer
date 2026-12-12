@@ -7,8 +7,9 @@ Python-only static checks, no compilation. Over the updater/ sources:
   - no mention of app state / app config / UI helper headers
   - every .cpp/.h declares `namespace updater`
 And over the app sources that talk to the updater:
-  - main.cpp / ui/app_loop.cpp / ui/menu_bar.cpp reach it only through the
-    public facade updater.h (never an internal header or a raw type/function)
+  - main.cpp / ui/app_loop.cpp / ui/menu_bar.cpp / panels/welcome.cpp reach
+    it only through the public facade updater.h (never an internal header or a
+    raw type/function)
   - updater::startup() runs before initializeApplication() in main.cpp
   - updater::render() runs before renderWelcomeScreen() in ui/app_loop.cpp,
     and the welcome-screen gate is suppressed while the modal is up
@@ -36,7 +37,8 @@ FORBIDDEN_TOKENS = ["AppState", "AppConfig", "appState", "popup_utils",
 # --- architecture guards (app side) ---------------------------------------
 # App files that talk to the updater must do so only through this facade.
 FACADE = "updater.h"
-APP_FACADE_FILES = ["main.cpp", "ui/app_loop.cpp", "ui/menu_bar.cpp"]
+APP_FACADE_FILES = ["main.cpp", "ui/app_loop.cpp", "ui/menu_bar.cpp",
+                    "panels/welcome.cpp"]
 # Raw updater internals an app file must never name (the facade hides these).
 FORBIDDEN_FACADE_REFS = ["updater::UpdateService", "updater::Config",
                          "updater::state("]

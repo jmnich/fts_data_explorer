@@ -14,6 +14,13 @@ struct ParsedVersion {
 // tags use the "v." form). Returns false for anything else.
 bool parseVersionTag(const std::string& tag, ParsedVersion& out);
 
+// Parses the app's own version string (APP_VERSION), which carries a dev
+// suffix in non-release builds: "26.11.0 (dev)" -> {26, 11, 0}. Trims the
+// input, cuts it at the first space and delegates to parseVersionTag, so the
+// strict tag rules still apply to the remaining part. Release tags from the
+// remote feed keep using parseVersionTag directly.
+bool parseLocalVersion(const std::string& appVersion, ParsedVersion& out);
+
 // <0 when a < b, 0 when equal, >0 when a > b.
 int compareVersions(const ParsedVersion& a, const ParsedVersion& b);
 

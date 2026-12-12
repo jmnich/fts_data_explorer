@@ -8,14 +8,72 @@
 #include "imgui.h"
 #include "implot.h"
 #include "cursor_overlay.h"
+#include "minmax_decimation.h"
 
 #include <cstddef>
+#include <cstring>
 #include <functional>
+#include <vector>
 
 // Selector values (persisted as ints — do NOT renumber; JSON keys depend on them).
 enum : int { kXUnitCmInv = 0, kXUnitUm = 1, kXUnitTHz = 2 };
 enum : int { kYScaleLin = 0, kYScaleLog10 = 1, kYScaleDb = 2 };
 enum : int { kYModeAll = 0, kYModeTight = 1, kYModeForce = 2 };
+
+// ── draw-time max-min decimation (always on, silent) ────────────────────────
+// Every data PlotLine is drawn from a frame-local decimated view of its display
+// buffer: ~4 points per pixel over the VISIBLE X window, recomputed only when
+// the window, the pixel width or the data changes (so zoom/resize are
+// pixel-accurate at any scale). Display-only — the sources are never mutated,
+// so computations, caches, CSV/-w exports and the tracking cursor keep full
+// resolution. See minmax_decimation.h for the pure core.
+struct DecimatedCurve {
+    const double* x = nullptr;
+    const double* y = nullptr;
+    int count = 0;
+};
+
+// MUST be called INSIDE BeginPlot, after the axes are set up: reads this plot's
+// pixel width and visible X window, then decimates through the pure core.
+// `dataVersion` is a caller-supplied content stamp (see displayFingerprint) that
+// keeps the cache warm while the content is unchanged. The returned pointers
+// stay valid until the next call that touches the same cache.
+inline DecimatedCurve decimatePlotCurve(const std::vector<double>& x,
+                                        const std::vector<double>& y,
+                                        long dataVersion,
+                                        MinMaxDecimateCache& cache) {
+    const ImPlotRect lim = ImPlot::GetPlotLimits(ImAxis_X1, ImAxis_Y1);
+    const int pixelWidth = static_cast<int>(ImPlot::GetPlotSize().x);
+    minMaxDecimate(x, y, pixelWidth, lim.X.Min, lim.X.Max, dataVersion, cache);
+    DecimatedCurve out;
+    out.x = cache.outX.data();
+    out.y = cache.outY.data();
+    out.count = static_cast<int>(std::min(cache.outX.size(), cache.outY.size()));
+    return out;
+}
+
+// Cheap content stamp for decimatePlotCurve: folds up to 16 evenly spaced values
+// of `y` plus the caller's selector bits into a long. A rebuilt display buffer
+// (dB / normalize / recompute) gets a fresh stamp; an untouched curve keeps its
+// cached decimation. O(1) — never scans the whole buffer.
+inline long displayFingerprint(const std::vector<double>& y, long selectorBits = 0) {
+    const size_t n = y.size();
+    unsigned long long h = static_cast<unsigned long long>(selectorBits) * 1099511628211ULL +
+                           static_cast<unsigned long long>(n);
+    if (n == 0) return static_cast<long>(h);
+    const size_t step = n > 16 ? n / 16 : 1;
+    for (size_t i = 0; i < n; i += step) {
+        double v = y[i];
+        unsigned long long bits = 0;
+        std::memcpy(&bits, &v, sizeof(double));
+        h = (h ^ bits) * 1099511628211ULL;
+    }
+    const double tail = y[n - 1];
+    unsigned long long tailBits = 0;
+    std::memcpy(&tailBits, &tail, sizeof(double));
+    h = (h ^ tailBits) * 1099511628211ULL;
+    return static_cast<long>(h);
+}
 
 // Per-frame, panel-supplied configuration. Nothing here is stored.
 struct SpectralPlotFrame {

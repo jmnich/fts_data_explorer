@@ -294,6 +294,24 @@ bool Spectrum::ensureSpectraFresh(const std::vector<std::string>& fileIds) {
     return !requested || anyUsable;
 }
 
+// Drop per-file draw-time state (display buffer + decimation cache) whose
+// source spectrum is no longer cached — see the call site in
+// renderSpectrumContents. Bounded by cachedSpectra, not by file-history.
+void Spectrum::pruneDisplayCaches() {
+    for (auto it = spectrumDisplay_.begin(); it != spectrumDisplay_.end();) {
+        if (cachedSpectra.find(it->first) == cachedSpectra.end())
+            it = spectrumDisplay_.erase(it);
+        else
+            ++it;
+    }
+    for (auto it = spectrumDecimate_.begin(); it != spectrumDecimate_.end();) {
+        if (cachedSpectra.find(it->first) == cachedSpectra.end())
+            it = spectrumDecimate_.erase(it);
+        else
+            ++it;
+    }
+}
+
 void Spectrum::renderSpectrumContents(const std::vector<std::pair<std::string, std::vector<double>>>& primaryDetectors,
                                      const std::vector<InterferogramData>& rawDataCache) {
 
@@ -605,6 +623,12 @@ void Spectrum::renderSpectrumContents(const std::vector<std::pair<std::string, s
             // Poll pending async computations and retrieve ready results
             pollPendingSpectra();
 
+            // The dB/normalize display buffers and their decimation caches are
+            // per-file; drop the ones whose spectrum cache is gone so memory
+            // tracks cachedSpectra (which already holds one full curve per
+            // file) instead of growing with every file ever plotted.
+            pruneDisplayCaches();
+
             // Plot each spectrum (panel-side display transforms stay here).
 
             // Second pass: plot each spectrum (show "Computing..." placeholder if pending)
@@ -624,21 +648,24 @@ void Spectrum::renderSpectrumContents(const std::vector<std::pair<std::string, s
 
                 plotSpecs[i].LineWeight = 2.0f;
 
-                const double* plotData = spectrum.data();
+                // Per-file display buffer, rebuilt every frame; the cached
+                // spectra stay full resolution. dB/normalize are monotonic, so
+                // the min/max envelope survives the transform (draw-time
+                // decimation preserves it exactly).
+                std::vector<double>& plotData = spectrumDisplay_[fileId];
+                plotData.resize(spectrum.size());
                 if (detectorSensitivity > 0.0f) {
-                    static std::vector<double> dbBuffer;
-                    dbBuffer.resize(spectrum.size());
                     for (std::size_t j = 0; j < spectrum.size(); ++j)
-                        dbBuffer[j] = toDisplay(spectrum[j]);
-                    plotData = dbBuffer.data();
+                        plotData[j] = toDisplay(spectrum[j]);
                 } else {
-                    static std::vector<double> normBuffer;
-                    normBuffer.resize(spectrum.size());
-                    std::copy(spectrum.begin(), spectrum.end(), normBuffer.begin());
-                    normalizeBuffer(normBuffer, spectrum, plot.yScaleSelector);
-                    plotData = normBuffer.data();
+                    std::copy(spectrum.begin(), spectrum.end(), plotData.begin());
+                    normalizeBuffer(plotData, spectrum, plot.yScaleSelector);
                 }
-                ImPlot::PlotLine(fileId.c_str(), frequencies.data(), plotData, spectrum.size(), plotSpecs[i]);
+                const long stamp = displayFingerprint(
+                    plotData, plot.yScaleSelector * 2 + (detectorSensitivity > 0.0f ? 1 : 0));
+                const DecimatedCurve curve = decimatePlotCurve(
+                    frequencies, plotData, stamp, spectrumDecimate_[fileId]);
+                ImPlot::PlotLine(fileId.c_str(), curve.x, curve.y, curve.count, plotSpecs[i]);
             }
 
             plot.tickInPlot(f);

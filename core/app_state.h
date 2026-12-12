@@ -184,7 +184,6 @@ struct AppState {
     // tabs — the arrow/nav keys are gated per active workspace tab).
     bool yKeyPressedLastFrame;
     bool aKeyPressedLastFrame;
-    bool dKeyPressedLastFrame;
     bool qKeyPressedLastFrame;
     // Ctrl+S / Ctrl+Shift+S edge capture (bugfix 2026-09-14): set in the GLFW
     // key callback on a real PRESS event (auto-repeat and focus-loss releases
@@ -195,7 +194,6 @@ struct AppState {
     bool ctrlShiftSPending = false;
     // App-wide limits (identical across sessions, not per-workspace).
     const size_t MAX_SELECTABLE_FILES;
-    const size_t maxPointsBeforeDownsampling;
     
     // FPS counter state
     bool showFPS;

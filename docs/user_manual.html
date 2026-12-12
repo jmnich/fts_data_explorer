@@ -697,7 +697,7 @@ file only when you save the workspace.
 </figure>
 
 <p>
-The Metadata panel shows the name of the first record from the dataset, the number of samples in the loaded data (the downsampled count when downsampling is on), and the data type of the current dataset - <code>Precomputed spectra</code>, <code>Corrected single IFG</code>, or <code>Uncorrected dual IFG</code>.
+The Metadata panel shows the name of the first record from the dataset, the number of samples in the loaded data (always the full-resolution count), and the data type of the current dataset - <code>Precomputed spectra</code>, <code>Corrected single IFG</code>, or <code>Uncorrected dual IFG</code>.
 </p>
 
 <ul>
@@ -750,7 +750,10 @@ The same controls work in every plot panel (Spectrum, Average, SNR, Allan slice,
 
 <h3>10.2 Large datasets</h3>
 <p>
-When the first loaded file has more than 50&nbsp;000 samples in a detector, the corresponding interferogram plot switches to large-data mode: the primary plot is annotated <code>LARGE DATA</code>, ImPlot's built-in mouse interactions (wheel, pan, box-select) are disabled - the tracking cursor and Shift+drag range selection still respond, and keyboard panning and <kbd>ESC</kbd> still work - and anti-aliasing is switched off. With downsampling enabled (the default), long records are decimated for display and stay fully interactive. Spectra and OPD calculations always use the underlying full-resolution data for calculations. Downsampling is display-only.
+Every plot - interferograms, spectra, averages, SNR, Allan slices, 100% T curves and experiment viewers - draws through an automatic max-min decimation: about four points per pixel over the visible X range, so a long record looks exactly as it should while the plot stays fully interactive (wheel zoom, pan, box-select, tracking cursor, shift+drag range selection) at any data size. Anti-aliasing stays on. There is nothing to configure and no indicator, and zooming in re-decimates to the visible window, so the curve is pixel-accurate at every scale.
+</p>
+<p>
+Decimation is <b>display only</b>. The loaded data, every cached curve, all computations (FFT, OPD, average, SNR, Allan, transmittance) and every export (CSV, headless <code>-w</code>) use the full-resolution data, and the tracking cursor reads the full-resolution values. Y auto-fit is unaffected because the min/max envelope preserves the extremes, so a single-sample glitch still shows as a spike.
 </p>
 
 <h3>10.3 Controls</h3>
@@ -760,16 +763,14 @@ When the first loaded file has more than 50&nbsp;000 samples in a detector, the 
 <tr><td><code>Max at zero</code></td><td><code>off</code> / <code>on</code></td><td>Shift X so that the centre burst lies at zero. Useful when comparing measurements with different burst positions.</td></tr>
 <tr><td><code>Auto-fit Y</code></td><td><code>off</code> / <code>on</code></td><td><code>off</code> fits Y to all data, <code>on</code> fits Y to the visible X range. Default: on.</td></tr>
 <tr><td><code>Cursor</code></td><td><code>on</code> / <code>off</code></td><td>Tracking cursor: a vertical line with a readout box while the mouse hovers the plot.</td></tr>
-<tr><td><code>Downsample</code></td><td><code>off</code> / <code>on</code></td><td>Decimate long interferograms for display. Default: on. Turning it on or off reloads the selected files.</td></tr>
 <tr><td><code>X correction</code></td><td><code>Hilbert</code> / <code>Peaks</code></td><td>How the OPD axis is computed from the reference detector. Shown only for uncorrected datasets that have a reference channel.</td></tr>
 <tr><td><code>Peak promin.</code></td><td>0.0–0.5, default 0.02</td><td>Peak-finding threshold. Shown when <code>X correction = Peaks</code>.</td></tr>
 <tr><td><code>Peak markers</code></td><td><code>off</code> / <code>on</code></td><td> Used for tuning the peak prominence setting. Marks detected reference peaks in the plot. Shown when <code>X correction = Peaks</code>; the control is only active when the X axis is in sample mode.</td></tr>
 </table>
 
 <p>
-Some of these controls have corresponding keyboard shortcuts: <kbd>Ctrl</kbd>+<kbd>Y</kbd> (auto-fit Y),
-<kbd>Ctrl</kbd>+<kbd>A</kbd> (max at zero), and <kbd>Ctrl</kbd>+<kbd>D</kbd>
-(downsample).
+Some of these controls have corresponding keyboard shortcuts: <kbd>Ctrl</kbd>+<kbd>Y</kbd> (auto-fit Y)
+and <kbd>Ctrl</kbd>+<kbd>A</kbd> (max at zero).
 </p>
 </section>
 <section class="page" id="spectrum" data-chapter="Chapter 2 - Single-dataset processing">
@@ -1270,7 +1271,7 @@ status text reports the reason (for example <code>No overlapping X region</code>
 <p>
 The <code>Plot Ranging</code> panel chooses <code>Y mode</code> -
 <code>Transmittance [%]</code> or <code>Absorbance</code> - plus the X unit, Y axis mode,
-cursor, and display downsampling. Absorbance is calculated as −log<sub>10</sub>(T), so a
+cursor and the draw-time curve decimation. Absorbance is calculated as −log<sub>10</sub>(T), so a
 flat 100% transmittance line corresponds to zero absorbance.
 </p>
 
@@ -1293,7 +1294,7 @@ Choose the X range - <code>all</code>, <code>current plot area</code>, or
 <code>manual</code> with min/max fields - then press <code>Export CSV...</code> and choose
 a destination. The file contains one x/y column pair per curve, using the current unit and,
 for Absorbance, the selected Y mode. When the difference curve is enabled it is appended
-as an extra column pair. The tracking cursor and display downsampling never affect exported
+as an extra column pair. The tracking cursor and the draw-time curve decimation never affect exported
 data - exports always use full resolution.
 </p>
 </section>
@@ -1314,15 +1315,14 @@ data - exports always use full resolution.
 <tr><td><kbd>Ctrl</kbd>+<kbd>Q</kbd></td><td>Toggle the tracking cursor.</td></tr>
 <tr><td><kbd>Ctrl</kbd>+<kbd>Y</kbd></td><td>Toggle <code>Auto-fit Y</code> in the Interferogram View.</td></tr>
 <tr><td><kbd>Ctrl</kbd>+<kbd>A</kbd></td><td>Toggle <code>Max at zero</code> in the Interferogram View.</td></tr>
-<tr><td><kbd>Ctrl</kbd>+<kbd>D</kbd></td><td>Toggle <code>Downsample</code> in the Interferogram View.</td></tr>
 <tr><td><kbd>Ctrl</kbd>+<kbd>S</kbd></td><td>Save all changes.</td></tr>
 <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd></td><td>Save As for the active workspace.</td></tr>
 <tr><td><kbd>Ctrl</kbd>+<kbd>H</kbd></td><td>Return to the Welcome screen (closes tabs and prompts to save).</td></tr>
 </table>
 
 <p>
-The <kbd>Ctrl</kbd>+<kbd>Y</kbd>, <kbd>Ctrl</kbd>+<kbd>A</kbd>, and
-<kbd>Ctrl</kbd>+<kbd>D</kbd> shortcuts act on the Interferogram View only. Keyboard
+The <kbd>Ctrl</kbd>+<kbd>Y</kbd> and <kbd>Ctrl</kbd>+<kbd>A</kbd> shortcuts act on
+the Interferogram View only. Keyboard
 shortcuts apply to the focused panel. With <code>Focus panels on hover</code> setting enabled
 (default), moving the mouse over a panel is enough to focus it.
 </p>
@@ -1970,7 +1970,6 @@ experiments/&lt;id&gt;/
 <tr><td><code>hitranGases</code></td><td>bool[8]</td><td>all false</td><td>HITRAN gas-marker selection (spectral artifacts)</td></tr>
 <tr><td><code>hitranThreshold</code></td><td>i32</td><td>2</td><td>Threshold level index (0–3)</td></tr>
 <tr><td><code>hitranSmooth</code></td><td>i32</td><td>3</td><td>Smoothing level index (0–3)</td></tr>
-<tr><td><code>downsampleDisplay</code></td><td>bool</td><td>false</td><td>Display-only stride downsampling</td></tr>
 <tr><td><code>computed</code></td><td>bool</td><td>false</td><td>True once a compute produced a ratio for ≥1 curve</td></tr>
 <tr><td><code>manualXMin</code>, <code>manualXMax</code></td><td>fp64</td><td>0.0, 0.0</td><td>Saved view X range (in the saved <code>xUnit</code>)</td></tr>
 <tr><td><code>tabHidden</code></td><td>bool</td><td>false</td><td>Tab-strip visibility (closed-but-kept experiments)</td></tr>

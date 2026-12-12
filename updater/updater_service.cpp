@@ -190,7 +190,9 @@ void runCheck(const UpdateCheckConfig cfg, std::atomic<int>& phase, std::atomic<
     }
     ParsedVersion remote;
     ParsedVersion local;
-    if (!parseVersionTag(info.tagName, remote) || !parseVersionTag(cfg.currentVersion, local)) {
+    // Remote tags are strict release tags; the local string is APP_VERSION,
+    // which is "26.11.0 (dev)" in non-release builds.
+    if (!parseVersionTag(info.tagName, remote) || !parseLocalVersion(cfg.currentVersion, local)) {
         failWith(phase, textMutex, status, error, "version tags are not comparable");
         return;
     }

@@ -136,26 +136,6 @@ bool isEmbeddedSourceKey(AppState& s, const std::string& key) {
     return false;
 }
 
-// Stride-downsample a curve pair to <= maxPoints (the app's existing policy).
-void downsampleCurve(const std::vector<double>& x, const std::vector<double>& y,
-                     size_t maxPoints, std::vector<double>& outX,
-                     std::vector<double>& outY) {
-    outX.clear();
-    outY.clear();
-    if (x.size() <= maxPoints) {
-        outX = x;
-        outY = y;
-        return;
-    }
-    size_t factor = x.size() / maxPoints + 1;
-    outX.reserve(x.size() / factor + 1);
-    outY.reserve(y.size() / factor + 1);
-    for (size_t i = 0; i < x.size(); i += factor) {
-        outX.push_back(x[i]);
-        outY.push_back(y[i]);
-    }
-}
-
 // matplotlib "tab20" qualitative colormap (20 colors, matplotlib standard;
 // RGB values from the matplotlib source). Cyclic: index 20 wraps to color 0.
 // Shared by the plot colormap, the per-curve line colors, and the Settings
@@ -818,10 +798,9 @@ void EnvironmentSession::computeDifference(
     const std::vector<ComparatorCurve>& curves, bool dBNormalize,
     double dBRefMax) {
     // [audit2] Refuse-path insurance: every path below that clears
-    // differenceX/Y must also drop the cache/ds flags — cheap, and guards
+    // differenceX/Y must also drop the cache flag — cheap, and guards
     // against a refusal the signature key cannot distinguish.
     diffCacheValid_ = false;
-    diffDsValid_ = false;
     differenceX.clear();
     differenceY.clear();
     differenceStatsValid = false;
@@ -1684,7 +1663,7 @@ void EnvironmentSession::renderCursorToggle() {
 }
 
 // Plot Ranging panel: the spectrum-view navigation block (X unit, Y axis,
-// cursor, downsample — plus the T%/A toggle for Absorbance and the Y-scale
+// cursor — plus the T%/A toggle for Absorbance and the Y-scale
 // lin/log/dB for Comparator) split into its own dockable window.
 void EnvironmentSession::renderRangingWindow() {
     ImGui::SetNextWindowDockID(mainDockSpaceId(), ImGuiCond_FirstUseEver);
@@ -1775,32 +1754,6 @@ void EnvironmentSession::renderRangingWindow() {
         renderYAxisControls();
         ImGui::Separator();
         renderCursorToggle();
-        {
-            const ImVec4 colActive = ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive);
-            const ImVec4 colInactive(0.22f, 0.22f, 0.22f, 0.7f);
-            ImGui::TextUnformatted("Downsample");
-            ImGui::SameLine();
-            for (int m = 0; m < 2; ++m) {
-                const bool on = (m == 0);
-                const bool sel = (downsampleDisplay == on);
-                ImGui::PushStyleColor(ImGuiCol_Button, sel ? colActive : colInactive);
-                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, sel ? colActive : colInactive);
-                ImGui::PushStyleColor(ImGuiCol_ButtonActive, colActive);
-                if (ImGui::Button(on ? "On##EnvDsOn" : "Off##EnvDsOff")) {
-                    if (downsampleDisplay != on) {
-                        downsampleDisplay = on;
-                        dirty = true;
-                        appState.requestViewChangeRedraw();   // curve-shape refit
-                    }
-                }
-                ImGui::PopStyleColor(3);
-                if (m < 1) ImGui::SameLine();
-            }
-        }
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Display-only: stride-downsample curves >%zu points.\n"
-                              "CSV export and the tracking cursor always use full-resolution data.",
-                              appState.maxPointsBeforeDownsampling);
     }
     ImGui::End();
 }
@@ -2057,8 +2010,7 @@ std::vector<ComparatorCurve> EnvironmentSession::gatherCurves(AppState& s) {
         // OPD/sample-index axes): align each curve's peak (center burst) to
         // x = 0, mirroring the interferogram view. Independent per curve —
         // the offset is that curve's own peak position. Applied here so the
-        // plot, tracking cursor, downsample and CSV export all see the
-        // shifted axis (WYSIWYG).
+        // plot, tracking cursor and CSV export all see the shifted axis.
         if (maxAtZeroIfg && pick->xUnit == -1 && !c.y.empty()) {
             const auto peakIt = std::max_element(c.y.begin(), c.y.end());
             const size_t peakIdx =
@@ -2291,10 +2243,10 @@ void EnvironmentSession::rebuildGatheredCurves() {
         for (double v : c.y) gatheredDbRefMax_ = std::max(gatheredDbRefMax_, v);
     gatheredValid_ = true;
     // A2 buffers/difference cache are keyed to the gather — drop them.
-    gatheredDsValid_ = false;
     gatheredDbValid_ = false;
+    gatheredDecimate_.assign(gatheredCurves_.size(), MinMaxDecimateCache());
     diffCacheValid_ = false;
-    diffDsValid_ = false;
+    diffDecimate_ = MinMaxDecimateCache();
 }
 
 const std::vector<ComparatorCurve>& EnvironmentSession::curvesForDisplay(bool forceFresh) {
@@ -2307,7 +2259,8 @@ const std::vector<ComparatorCurve>& EnvironmentSession::curvesForDisplay(bool fo
 }
 
 // Common overlay plot with spectrum-view navigation: all/tight/force Y,
-// shift+drag area zoom, ESC fit-all, arrows pan, wheel zoom, downsample.
+// shift+drag area zoom, ESC fit-all, arrows pan, wheel zoom. Every curve is
+// drawn through the always-on draw-time max-min decimation.
 void EnvironmentSession::renderPlot(const std::vector<ComparatorCurve>& curves,
                                     const std::string& xLabel,
                                     const std::string& yLabel,
@@ -2315,7 +2268,6 @@ void EnvironmentSession::renderPlot(const std::vector<ComparatorCurve>& curves,
                                     bool showLegend) {
     if (curves.empty()) {
         diffCacheValid_ = false;   // [audit2] refuse-path clear
-        diffDsValid_ = false;
         differenceX.clear();
         differenceY.clear();
         differenceStatsValid = false;
@@ -2539,35 +2491,19 @@ void EnvironmentSession::renderPlot(const std::vector<ComparatorCurve>& curves,
 
             // Per-curve line colors (captured right after each PlotLine — the
             // cursor markers and info box reuse them). tab20 cyclic palette for
-            // comparator overlays (matplotlib convention); the cursor still reads
-            // the full-res curves below, so downsampling never skews its values.
-            // [A2] The downsampled and dB display buffers are materialized
-            // once per (gather, settings) change beside the cache — never
-            // per frame, and never through the const curve ref.
-            if (downsampleDisplay &&
-                (!gatheredDsValid_ ||
-                 gatheredDsMax_ != appState.maxPointsBeforeDownsampling ||
-                 gatheredDsX_.size() != curves.size())) {
-                gatheredDsX_.assign(curves.size(), {});
-                gatheredDsY_.assign(curves.size(), {});
-                for (size_t k = 0; k < curves.size(); ++k)
-                    downsampleCurve(curves[k].x, curves[k].y,
-                                    appState.maxPointsBeforeDownsampling,
-                                    gatheredDsX_[k], gatheredDsY_[k]);
-                gatheredDsValid_ = true;
-                gatheredDsMax_ = appState.maxPointsBeforeDownsampling;
-                gatheredDbValid_ = false;   // dB buffers derive from the ds Y
-            }
+            // comparator overlays (matplotlib convention); the cursor reads the
+            // FULL-RESOLUTION curves below, so the drawn decimation never skews
+            // its values.
+            // [A2] The dB display buffers are materialized once per (gather,
+            // settings) change beside the cache — never per frame, and never
+            // through the const curve ref.
             if (dbMode &&
                 (!gatheredDbValid_ || gatheredDbNormalize_ != dBNormalize ||
                  gatheredDbRefMaxKey_ != dBRefMax ||
-                 gatheredDbDs_ != downsampleDisplay ||
                  gatheredDbY_.size() != curves.size())) {
                 gatheredDbY_.assign(curves.size(), {});
                 for (size_t k = 0; k < curves.size(); ++k) {
-                    const std::vector<double>& srcY =
-                        downsampleDisplay ? gatheredDsY_[k] : curves[k].y;
-                    gatheredDbY_[k] = srcY;
+                    gatheredDbY_[k] = curves[k].y;
                     for (double& v : gatheredDbY_[k])
                         v = dBNormalize
                             ? 10.0 * std::log10(std::max(v / dBRefMax, 1e-300))
@@ -2576,20 +2512,24 @@ void EnvironmentSession::renderPlot(const std::vector<ComparatorCurve>& curves,
                 gatheredDbValid_ = true;
                 gatheredDbNormalize_ = dBNormalize;
                 gatheredDbRefMaxKey_ = dBRefMax;
-                gatheredDbDs_ = downsampleDisplay;
             }
+            if (gatheredDecimate_.size() != curves.size())
+                gatheredDecimate_.assign(curves.size(), MinMaxDecimateCache());
             if (showLegend) ImPlot::PushColormap(tab20Colormap());
             std::vector<ImVec4> curveColors(curves.size());
             for (size_t k = 0; k < curves.size(); ++k) {
                 const auto& c = curves[k];
                 const std::vector<double>* px = &c.x;
                 const std::vector<double>* py = &c.y;
-                if (downsampleDisplay) { px = &gatheredDsX_[k]; py = &gatheredDsY_[k]; }
                 if (dbMode) py = &gatheredDbY_[k];
+                // Draw-time max-min decimation: ~4 points per pixel over the
+                // visible X window. px/py stay full resolution for the cursor.
+                const DecimatedCurve curve = decimatePlotCurve(
+                    *px, *py, displayFingerprint(*py, dbMode ? 1 : 0),
+                    gatheredDecimate_[k]);
                 ImPlotSpec spec;
                 if (c.color.w > 0.0f) spec.LineColor = c.color;
-                ImPlot::PlotLine(c.label.c_str(), px->data(), py->data(),
-                                 static_cast<int>(std::min(px->size(), py->size())), spec);
+                ImPlot::PlotLine(c.label.c_str(), curve.x, curve.y, curve.count, spec);
                 curveColors[k] = ImPlot::GetLastItemColor();
             }
             if (showLegend) ImPlot::PopColormap();
@@ -2674,8 +2614,9 @@ void EnvironmentSession::renderPlot(const std::vector<ComparatorCurve>& curves,
         // AutoFit, Tight → AutoFit|RangeFit (in Force mode the difference stays
         // auto-fit: the forced range is in curve units, meaningless for the
         // difference — the T100 std-dev exception). Always linear Y (the
-        // difference is signed; log/dB invalid). No NoInputs gating — the env
-        // has no large-data path; downsampleDisplay covers big curves.
+        // difference is signed; log/dB invalid). No NoInputs gating: the plot
+        // stays fully interactive at any size and the curve is decimated at
+        // draw time.
         const ImPlotFlags resFlags = ImPlotFlags_NoTitle;
         if (showDifference && ImPlot::BeginPlot(("##envDifference" + stripKey).c_str(),
                                               ImVec2(-1, -1), resFlags)) {
@@ -2697,28 +2638,16 @@ void EnvironmentSession::renderPlot(const std::vector<ComparatorCurve>& curves,
             if (rx0 < rx1)
                 SpectralPlotView::setupAxisTicksLimited(ImAxis_X1, rx0, rx1);
 
-            // [A2] Difference downsampled buffers cache beside the difference
-            // itself (cleared on every difference recompute).
-            if (downsampleDisplay &&
-                (!diffDsValid_ || diffDsMax_ != appState.maxPointsBeforeDownsampling ||
-                 diffDsX_.size() != differenceX.size())) {
-                downsampleCurve(differenceX, differenceY,
-                                appState.maxPointsBeforeDownsampling, diffDsX_, diffDsY_);
-                diffDsValid_ = true;
-                diffDsMax_ = appState.maxPointsBeforeDownsampling;
-            }
-            const std::vector<double>* rpx = &differenceX;
-            const std::vector<double>* rpy = &differenceY;
-            if (downsampleDisplay && diffDsValid_) {
-                rpx = &diffDsX_;
-                rpy = &diffDsY_;
-            }
+            // Draw-time max-min decimation (differenceX/Y stay full resolution
+            // for the cursor, the stats and the CSV export).
+            const DecimatedCurve diffCurve = decimatePlotCurve(
+                differenceX, differenceY, displayFingerprint(differenceY),
+                diffDecimate_);
             ImPlotSpec resSpec;
             resSpec.LineColor = ImVec4(0.753f, 0.055f, 0.055f, 1.0f);
             resSpec.LineWeight = 2.0f;
-            ImPlot::PlotLine("Difference", rpx->data(), rpy->data(),
-                             static_cast<int>(std::min(rpx->size(), rpy->size())),
-                             resSpec);
+            ImPlot::PlotLine("Difference", diffCurve.x, diffCurve.y,
+                             diffCurve.count, resSpec);
             const ImVec4 resLineColor = ImPlot::GetLastItemColor();
 
             // Zero line in signed mode only (absolute values are >= 0).
@@ -2755,8 +2684,9 @@ void EnvironmentSession::renderPlot(const std::vector<ComparatorCurve>& curves,
                 }
                 std::vector<CursorCurve> resCurves;
                 CursorCurve rc;
-                rc.x = rpx;
-                rc.y = rpy;
+                // FULL-RESOLUTION difference curve (the plot line is decimated).
+                rc.x = &differenceX;
+                rc.y = &differenceY;
                 rc.color = resLineColor;
                 resCurves.push_back(std::move(rc));
                 renderCursorOverlay(headerSegs, nSegs, resCurves,
@@ -2901,7 +2831,6 @@ static nlohmann::json experimentConfigJson(const EnvironmentSession& env) {
     j["hitranGases"] = std::move(hitranGases);
     j["hitranThreshold"] = env.hitranThresholdLevel;
     j["hitranSmooth"] = env.hitranSmoothLevel;
-    j["downsampleDisplay"] = env.downsampleDisplay;
     j["computed"] = env.computed;
     // View X range (bugfix 2026-08-14): manual zoom window, same convention
     // as the workspace panels' view state (§8.1 spectrumView etc.) — unit is
@@ -2961,7 +2890,6 @@ static void experimentApplyConfig(EnvironmentSession& env, const nlohmann::json&
     }
     env.hitranThresholdLevel = std::clamp(j.value("hitranThreshold", 2), 0, 3);
     env.hitranSmoothLevel = std::clamp(j.value("hitranSmooth", 3), 0, 3);
-    env.downsampleDisplay = j.value("downsampleDisplay", false);
     env.computed = j.value("computed", false);
     // Restored X range: latched for one-shot application on the first render
     // (renderPlot consumes pendingNextXMin/Max); legacy configs without the

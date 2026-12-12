@@ -225,25 +225,27 @@ void AverageSpectrum::renderAverageContents(bool showTrackingCursor) {
 
         // ---- 10. Plot the average line (yellow) ----
         {
-            const double* plotData = cachedAverageY.data();
-            std::vector<double> displayBuf;
+            // Display buffer (dB / normalize) is draw-time only; cachedAverageY
+            // stays full resolution. Both transforms are monotonic, so the
+            // min/max envelope is preserved by the decimation.
+            displayBuf_.resize(cachedAverageY.size());
             if (appState->active->spectrum.detectorSensitivity > 0.0f) {
-                displayBuf.resize(cachedAverageY.size());
                 for (size_t i = 0; i < cachedAverageY.size(); ++i)
-                    displayBuf[i] = toDisplay(cachedAverageY[i]);
-                plotData = displayBuf.data();
+                    displayBuf_[i] = toDisplay(cachedAverageY[i]);
             } else {
-                displayBuf.resize(cachedAverageY.size());
-                std::copy(cachedAverageY.begin(), cachedAverageY.end(), displayBuf.begin());
-                normalizeBuffer(displayBuf, cachedAverageY, plot.yScaleSelector);
-                plotData = displayBuf.data();
+                std::copy(cachedAverageY.begin(), cachedAverageY.end(), displayBuf_.begin());
+                normalizeBuffer(displayBuf_, cachedAverageY, plot.yScaleSelector);
             }
+            const long stamp = displayFingerprint(
+                displayBuf_, plot.yScaleSelector * 2 +
+                    (appState->active->spectrum.detectorSensitivity > 0.0f ? 1 : 0));
+            const DecimatedCurve curve = decimatePlotCurve(
+                cachedAverageX, displayBuf_, stamp, decimateCache_);
 
             ImPlotSpec spec;
             spec.LineColor = ImVec4(0.6f, 0.5f, 0.1f, 1.0f);
             spec.LineWeight = 2.0f;
-            ImPlot::PlotLine("Average", cachedAverageX.data(), plotData,
-                             cachedAverageY.size(), spec);
+            ImPlot::PlotLine("Average", curve.x, curve.y, curve.count, spec);
         }
 
         // HITRAN gas-band markers (drawn before the cursor so the tracking

@@ -49,6 +49,11 @@ public:
     // Spectrum data caching for multiple files
     std::map<std::string, std::vector<double>> cachedSpectra;
     std::map<std::string, std::vector<double>> cachedFrequencies;
+    // Draw-time display state (per file): the dB/normalize display buffer and
+    // its max-min decimation cache. The caches above stay full resolution —
+    // decimation only ever touches these frame-local buffers.
+    std::map<std::string, std::vector<double>> spectrumDisplay_;
+    std::map<std::string, MinMaxDecimateCache> spectrumDecimate_;
     std::map<std::string, PrimaryFingerprint> lastPrimaryPrints;
     // Per-file rejection reason (non-monotonic axis, degenerate input). The
     // empty caches + stamps are still recorded so the dirty check does not
@@ -97,6 +102,9 @@ public:
     // Docked "Spectrum" config window (moved out of main.cpp, Phase-1 M1.2c).
     void renderPanel(AppState& s);
     
+    // Evict display buffers / decimation caches whose spectrum cache is gone.
+    void pruneDisplayCaches();
+
     // Check if spectrum needs recalculation for a specific file
     bool isSpectrumDirty(const std::string& fileId, const std::vector<double>& primaryDetector);
     

@@ -28,6 +28,30 @@ int main() {
     assert(!updater::parseVersionTag("26..0", v));
     assert(!updater::parseVersionTag("26.11.", v));
 
+    // 2b. parseLocalVersion: the app's own version string, whose dev builds
+    //     append a " (dev)" suffix that must be discarded before comparing.
+    assert(updater::parseLocalVersion("26.11.0 (dev)", v) &&
+           v.yy == 26 && v.mm == 11 && v.minor == 0);
+    assert(updater::parseLocalVersion("26.11.0", v) &&
+           v.yy == 26 && v.mm == 11 && v.minor == 0);
+    assert(updater::parseLocalVersion("v.26.11.0 (dev)", v) &&
+           v.yy == 26 && v.mm == 11 && v.minor == 0);
+    assert(updater::parseLocalVersion("27.1.2 (dev)", v) &&
+           v.yy == 27 && v.mm == 1 && v.minor == 2);
+    assert(updater::parseLocalVersion("  26.11.0 (dev)  ", v) &&
+           v.yy == 26 && v.mm == 11 && v.minor == 0);
+    assert(!updater::parseLocalVersion("abc (dev)", v));
+    assert(!updater::parseLocalVersion("", v));
+    assert(!updater::parseLocalVersion("   ", v));
+    // The dev suffix must not survive into the compared value.
+    {
+        updater::ParsedVersion dev;
+        updater::ParsedVersion tag;
+        assert(updater::parseLocalVersion("26.11.0 (dev)", dev));
+        assert(updater::parseVersionTag("v.26.11.0", tag));
+        assert(updater::compareVersions(tag, dev) == 0);
+    }
+
     // 3. compareVersions ordering.
     assert(updater::parseVersionTag("26.11.0", v));
     updater::ParsedVersion w;

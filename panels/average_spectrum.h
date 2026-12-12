@@ -23,6 +23,11 @@ public:
     // Cached average data (Y = magnitude, X = frequency/wavelength axis)
     std::vector<double> cachedAverageY;
     std::vector<double> cachedAverageX;
+    // Draw-time display state: dB/normalize display buffer + its max-min
+    // decimation cache. cachedAverageY stays full resolution — the decimation
+    // only ever touches the display buffer.
+    std::vector<double> displayBuf_;
+    MinMaxDecimateCache decimateCache_;
     int averageCount;           // N in "Average of N"
     bool averageAvailable;      // true after "Calculate average" completes successfully
 

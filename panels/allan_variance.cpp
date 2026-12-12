@@ -2,6 +2,7 @@
 #include "spectral_toolbox.h"
 #include "interferogram_data.h"
 #include "cursor_overlay.h"
+#include "spectral_plot.h"   // decimatePlotCurve / displayFingerprint
 #include "workspace_reader.h"
 #include "theme.h"
 #include "app_state.h"
@@ -517,8 +518,14 @@ void AllanVariance::renderAllanContents(bool showTrackingCursor) {
                 ImPlotSpec spec;
                 spec.LineColor = ImVec4(0.2f, 0.6f, 0.5f, 1.0f);
                 spec.LineWeight = 2.0f;
-                ImPlot::PlotLine("Allan", cachedSurfaceTaus.data(), sliceY.data(),
-                                 (int)sliceY.size(), spec);
+                // Draw-time max-min decimation (display-only: cachedSurfaceTaus
+                // and the slice data stay full resolution). A slice has fewer
+                // points than the pixel budget, so this is a passthrough copy in
+                // practice — it keeps every plot on the same rule.
+                const DecimatedCurve slice = decimatePlotCurve(
+                    cachedSurfaceTaus, sliceY, displayFingerprint(sliceY),
+                    sliceDecimate_);
+                ImPlot::PlotLine("Allan", slice.x, slice.y, slice.count, spec);
             }
 
             if (isSelectingXRange) {

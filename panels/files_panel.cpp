@@ -297,22 +297,8 @@ void renderFilesPanel() {
                                 InterferogramData data = loadInterferogram(appState, fullPath);
         
                                 
-                                // Store raw data in cache before downsampling
-                                InterferogramData rawData = data;
-                                
-                                // Apply downsampling to multi-selected files too
-                                if (appState.active->enableDownsampling && data.referenceDetector.size() > appState.maxPointsBeforeDownsampling) {
-                                    size_t localDownsampleFactor = data.referenceDetector.size() / appState.maxPointsBeforeDownsampling + 1;
-                                    
-                                    // Downsample both reference and primary detectors
-                                    std::vector<double> downsampledRef, downsampledPrim;
-                                    for (size_t j = 0; j < data.referenceDetector.size(); j += localDownsampleFactor) {
-                                        downsampledRef.push_back(data.referenceDetector[j]);
-                                        downsampledPrim.push_back(data.primaryDetector[j]);
-                                    }
-                                    data.referenceDetector = downsampledRef;
-                                    data.primaryDetector = downsampledPrim;
-                                }
+                                // Store raw data in cache (full resolution)
+                                InterferogramData rawData = data;   // full resolution
                                 
                                 appState.active->loadedData.push_back(data);
                                 appState.active->rawDataCache.push_back(rawData); // Store raw data for spectrum computation
@@ -349,20 +335,8 @@ void renderFilesPanel() {
                             std::string fullPath = appState.active->sortedFiles[j];
                             InterferogramData data = loadInterferogram(appState, fullPath);
                             
-                            // Store raw data in cache before downsampling
-                            InterferogramData rawData = data;
-                            
-                            // Apply downsampling
-                            if (appState.active->enableDownsampling && data.referenceDetector.size() > appState.maxPointsBeforeDownsampling) {
-                                size_t localDownsampleFactor = data.referenceDetector.size() / appState.maxPointsBeforeDownsampling + 1;
-                                std::vector<double> downsampledRef, downsampledPrim;
-                                for (size_t k = 0; k < data.referenceDetector.size(); k += localDownsampleFactor) {
-                                    downsampledRef.push_back(data.referenceDetector[k]);
-                                    downsampledPrim.push_back(data.primaryDetector[k]);
-                                }
-                                data.referenceDetector = downsampledRef;
-                                data.primaryDetector = downsampledPrim;
-                            }
+                            // Store raw data in cache (full resolution)
+                            InterferogramData rawData = data;   // full resolution
                             
                             appState.active->loadedData.push_back(data);
                             appState.active->rawDataCache.push_back(rawData); // Store raw data for spectrum computation

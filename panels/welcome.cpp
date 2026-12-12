@@ -8,6 +8,7 @@
 #include "theme.h"
 #include "about.h"
 #include "user_manual.h"
+#include "updater.h"
 #include "session/multi_workspace_store.h"
 #include "session/workspace_session.h"
 
@@ -198,6 +199,9 @@ void renderWelcomeCornerButtons(AppState& appState) {
         }
         if (ImGui::Button("About", ImVec2(btnW, 0))) {
             openAboutPopup();
+        }
+        if (ImGui::Button("Update", ImVec2(btnW, 0))) {
+            updater::requestManualCheck();
         }
     }
     ImGui::End();

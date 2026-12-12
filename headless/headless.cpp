@@ -715,13 +715,10 @@ static void handleWorkspace(const HeadlessConfig& cfg) {
     std::sort(appState.active->sortedFiles.begin(), appState.active->sortedFiles.end(), naturalBasenameLess);
 
     // 6. Load EVERY member (no GUI limit in headless mode): rawDataCache feeds
-    //    the IFG CSV writers. Every member is read through workspaceRead.
-    //    F1: no downsampling pass — enableDownsampling defaults to true here
-    //    (applySessionDefaults is GUI-only, configPtr is null) but nothing in
-    //    headless reads loadedData; every export re-reads full density via
-    //    rawDataCache or workspaceRead. The decimated copy was dead work with
-    //    a referenceDetector-based factor/loop bound that also truncated the
-    //    primary channel to the reference length.
+    //    the IFG CSV writers. Every member is read through workspaceRead at
+    //    FULL resolution — decimation exists only in GUI frame-local draw
+    //    buffers (minmax_decimation.h), so no `-w` export can ever see a
+    //    reduced curve.
     for (size_t i = 0; i < appState.active->sortedFiles.size(); i++) {
         try {
             const auto& filePath = appState.active->sortedFiles[i];
@@ -865,7 +862,7 @@ static void computeAvgSpectrum(const std::string& h5Path,
     appState.active->sortedFiles = appState.active->csvFiles;
     // F13: naturalBasenameLess matches the GUI/applyViewState order.
     std::sort(appState.active->sortedFiles.begin(), appState.active->sortedFiles.end(), naturalBasenameLess);
-    // F1: no downsampling pass (see handleWorkspace) — the average workers
+    // F1: no decimation pass (see handleWorkspace) — the average workers
     // re-read full density via workspaceRead.
     for (size_t i = 0; i < appState.active->sortedFiles.size(); i++) {
         try {

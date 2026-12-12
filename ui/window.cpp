@@ -225,10 +225,9 @@ bool initializeApplication(AppConfig& config, GLFWwindow*& window) {
     ImPlot::GetStyle().MinorGridSize = ImVec2(1.5f, 1.5f);
     ImPlot3D::GetStyle().Colors[ImPlot3DCol_AxisGrid] = ImVec4(0.85f, 0.85f, 0.85f, 0.85f);
     
-    // Optimize for large datasets - disable anti-aliasing (will be conditionally applied)
-    // ImGuiStyle& style = ImGui::GetStyle();
-    // style.AntiAliasedLines = false;
-
+    // Anti-aliasing stays ON for every plot at any data size: display
+    // decimation is draw-time (min/max envelopes), so the vertex count no
+    // longer grows with the dataset.
     return true;
 }
 

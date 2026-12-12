@@ -33,7 +33,6 @@ struct AppConfig {
     // without a click. Docked-panel bodies only — never switches dock tabs.
     bool hoverFocusPanels = true;
     float gridAlpha = 1.0f; // Grid opacity (0.0 = invisible, 1.0 = full)
-    bool enableDownsampling = true;
     std::string lastWorkingDirectory;
     std::string uiSize = "normal"; // tiny, small, normal, large, huge
     std::string accentColor = "green"; // green (default), default (blue), purple, red, brown, cyan
@@ -162,7 +161,6 @@ struct AppConfig {
             configFile << "max_recent_datasets=" << maxRecentDatasets << "\n";
 
             configFile << "auto_fit_y_axis=" << (autoFitYAxis ? "true" : "false") << "\n";
-            configFile << "enable_downsampling=" << (enableDownsampling ? "true" : "false") << "\n";
             configFile << "show_fps=" << (showFPS ? "true" : "false") << "\n";
             configFile << "show_timestamps=" << (showTimestamps ? "true" : "false") << "\n";
             configFile << "hover_focus_panels=" << (hoverFocusPanels ? "true" : "false") << "\n";
@@ -262,8 +260,6 @@ struct AppConfig {
 
                         } else if (key == "auto_fit_y_axis") {
                             autoFitYAxis = (value == "true");
-                        } else if (key == "enable_downsampling") {
-                            enableDownsampling = (value == "true");
                         } else if (key == "show_fps") {
                             showFPS = (value == "true");
                         } else if (key == "show_timestamps") {

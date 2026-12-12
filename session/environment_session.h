@@ -151,10 +151,6 @@ public:
     std::array<bool, 8> hitranGasEnabled{};
     int hitranThresholdLevel = 2;   // 2%
     int hitranSmoothLevel = 3;      // 10 cm-1
-    // Display-only stride downsampling to maxPointsBeforeDownsampling (the
-    // interferogram-view scheme). OFF by default: full-resolution display;
-    // the cursor reads full-res data and CSV export never downsamples.
-    bool downsampleDisplay = false;
     // "Max at zero" (interferogram artifacts only, bugfix 2026-09-14): shift
     // each curve's X so its peak (center burst) sits at 0 — the
     // interferogram-view alignment. Applied in gatherCurves (display + CSV
@@ -231,21 +227,17 @@ public:
     // computed unconditionally at every re-gather (NOT only in dB mode, so
     // toggling dB on with an otherwise-unchanged gather serves a value).
     double gatheredDbRefMax_ = 0.0;
-    // Downsampled display buffers (A2), parallel to gatheredCurves_; keyed
-    // on (downsampleDisplay, maxPointsBeforeDownsampling) via gatheredDsMax_.
-    std::vector<std::vector<double>> gatheredDsX_, gatheredDsY_;
-    bool   gatheredDsValid_ = false;
-    size_t gatheredDsMax_ = 0;
     // dB-transformed display buffers (A2), parallel to gatheredCurves_;
-    // keyed on (yScaleSelector==kYScaleDb, dBNormalize, dBRefMax,
-    // downsampleDisplay) via the gatheredDb* fields below — the last key
-    // matters because the buffer is built from the downsampled Y when that
-    // setting is on (a mismatch would pair a full-res X with a ds Y).
+    // keyed on (yScaleSelector==kYScaleDb, dBNormalize, dBRefMax) via the
+    // gatheredDb* fields below. Display-only: the gathered curves stay full
+    // resolution (the cursor and CSV export read those).
     std::vector<std::vector<double>> gatheredDbY_;
     bool   gatheredDbValid_ = false;
     bool   gatheredDbNormalize_ = false;
     double gatheredDbRefMaxKey_ = 0.0;
-    bool   gatheredDbDs_ = false;
+    // Draw-time max-min decimation caches, parallel to gatheredCurves_ (the
+    // drawn line is decimated; the sources are never touched).
+    std::vector<MinMaxDecimateCache> gatheredDecimate_;
     // Difference cache (A2): the public differenceX/Y ARE the cache value;
     // recompute only when the A1 signature or a difference/dB param changes.
     // Stats stay per-frame (view-window-dependent region mode).
@@ -256,10 +248,9 @@ public:
     double diffDbRefMax_ = 0.0;
     int    diffRef_ = -1, diffSub_ = -1, diffMode_ = -1;
     bool   diffEnabled_ = false;
-    // Difference downsampled buffers (parallel to differenceX/Y).
-    std::vector<double> diffDsX_, diffDsY_;
-    bool   diffDsValid_ = false;
-    size_t diffDsMax_ = 0;
+    // Draw-time decimation cache for the difference curve (parallel to
+    // differenceX/Y, which stay full resolution).
+    MinMaxDecimateCache diffDecimate_;
 
     // Synchronous artifact-based compute (Average/Raw spectra, no FFT pool):
     // per curve, resample the sample onto the reference's overlapping X region

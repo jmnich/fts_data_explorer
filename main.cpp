@@ -766,7 +766,6 @@ int main(int argc, char* argv[]) {
     // (or was) open; otherwise keep the config's stored values.
     if (appState.active) {
         config.autoFitYAxis = appState.active->autoFitYAxis;
-        config.enableDownsampling = appState.active->enableDownsampling;
         config.lastWorkingDirectory = appState.active->currentDirectory;
         config.showPeakIndicators = appState.active->showPeakIndicators;
     }

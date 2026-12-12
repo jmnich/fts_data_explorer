@@ -23,6 +23,9 @@ public:
 
     std::vector<double> cachedSnrY;
     std::vector<double> cachedSnrX;
+    // Draw-time max-min decimation cache (display-only; the caches above stay
+    // full resolution).
+    MinMaxDecimateCache decimateCache_;
     int fileCount;
     bool snrAvailable;
 

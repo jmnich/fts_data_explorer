@@ -22,9 +22,10 @@ Static (Python-only, no compilation) checks.
 
 **Architecture guards** — the app talks to the updater only through its
 public facade, in the right order, and keeps no updater state of its own:
-- **App facade** (`main.cpp`, `ui/app_loop.cpp`, `ui/menu_bar.cpp`): each
-  `#include "updater.h"`, and none includes an internal `updater_*.h` header
-  or names `updater::UpdateService`, `updater::Config` or `updater::state(`
+- **App facade** (`main.cpp`, `ui/app_loop.cpp`, `ui/menu_bar.cpp`,
+  `panels/welcome.cpp`): each `#include "updater.h"`, and none includes an
+  internal `updater_*.h` header or names `updater::UpdateService`,
+  `updater::Config` or `updater::state(`
 - **Startup order** (`main.cpp`): the first `updater::startup()` appears
   before the first `initializeApplication(` (startup runs before the window)
 - **Modal-before-home** (`ui/app_loop.cpp`): the first `updater::render()`

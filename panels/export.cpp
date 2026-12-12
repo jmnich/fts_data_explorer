@@ -570,8 +570,9 @@ void ExportPanel::writeT100TransCsv(const std::string& dir)
         return;
     const std::string& fileId = t100.lastKnownSelection[0];
     std::vector<double> xv, yv;
-    // Full-resolution path: the panel cache is display-downsampled for large
-    // grids (>maxPointsBeforeDownsampling); exports must not lose resolution.
+    // Full-resolution path: display decimation is draw-time only (the plot
+    // lines are decimated, never the caches), so exports recompute/reuse the
+    // full-resolution curve via computeTransmittanceFullRes.
     if (!t100.computeTransmittanceFullRes(fileId, xv, yv))
         return;
     if (xv.empty() || yv.empty()) return;

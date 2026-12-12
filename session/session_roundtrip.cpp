@@ -140,7 +140,6 @@ void populateSession(WorkspaceSession& s, const std::string& tag, const std::str
     s.pendingIfgXRestore = true;
     s.ifgRestoreAxisBase = 1;
     s.ifgRestoreMaxAtZero = true;
-    s.ifgRestoreDownsampling = false;
     s.last_ref_y_min = 7.0f; s.last_ref_y_max = 8.0f;
     s.last_prim_y_min = 9.0f; s.last_prim_y_max = 10.0f;
     s.leftArrowPressedLastFrame = true;
@@ -148,7 +147,6 @@ void populateSession(WorkspaceSession& s, const std::string& tag, const std::str
     s.leftArrowHandleFlag = true;
     s.rightArrowHandleFlag = true;
     s.isFirstDataLoad = false;
-    s.enableDownsampling = false;
 
     s.xAxisBase = 1;
     s.hilbertXCache["record_0"] = {0.5, 0.6};
@@ -494,7 +492,6 @@ void checkMirrored(const L& a, const R& b) {
     CHECK(a.pendingIfgXRestore == b.pendingIfgXRestore);
     CHECK(a.ifgRestoreAxisBase == b.ifgRestoreAxisBase);
     CHECK(a.ifgRestoreMaxAtZero == b.ifgRestoreMaxAtZero);
-    CHECK(a.ifgRestoreDownsampling == b.ifgRestoreDownsampling);
     CHECK(a.last_ref_y_min == b.last_ref_y_min && a.last_ref_y_max == b.last_ref_y_max);
     CHECK(a.last_prim_y_min == b.last_prim_y_min && a.last_prim_y_max == b.last_prim_y_max);
     CHECK(a.leftArrowPressedLastFrame == b.leftArrowPressedLastFrame);
@@ -502,7 +499,6 @@ void checkMirrored(const L& a, const R& b) {
     CHECK(a.leftArrowHandleFlag == b.leftArrowHandleFlag);
     CHECK(a.rightArrowHandleFlag == b.rightArrowHandleFlag);
     CHECK(a.isFirstDataLoad == b.isFirstDataLoad);
-    CHECK(a.enableDownsampling == b.enableDownsampling);
 
     CHECK(a.xAxisBase == b.xAxisBase);
     CHECK(a.hilbertXCache == b.hilbertXCache);
@@ -2269,9 +2265,10 @@ void test16b_t100SyncCompletionRenders() {
 }
 
 // Interferogram View X-window persistence (spec §8.0): viewStateJson writes
-// interferogramView.zoomRange + the decimation it was captured under, and
-// applyViewState re-arms the one-shot restore latch with that window. The
-// saved-vs-current decimation is what the render-time stale guard compares.
+// interferogramView.zoomRange only (the legacy "enableDownsampling" key is no
+// longer written — display decimation is always on and draw-time), and
+// applyViewState re-arms the one-shot restore latch with that window plus the
+// saved axis convention.
 void test17_ifgViewStateRoundTrip() {
     std::printf("test17: IFG view-state save/restore round-trip...\n");
 
@@ -2281,20 +2278,19 @@ void test17_ifgViewStateRoundTrip() {
     ws.last_x_max = 6789.0;
     ws.xAxisBase = 1;          // saved convention (OPD)
     ws.maxAtZero = true;
-    ws.enableDownsampling = false;
 
     const nlohmann::json vs = viewStateJson(ws);
     CHECK(vs.contains("interferogramView"));
     CHECK(vs["interferogramView"]["zoomRange"]["min"].get<double>() == 1234.5);
     CHECK(vs["interferogramView"]["zoomRange"]["max"].get<double>() == 6789.0);
-    CHECK(vs["interferogramView"]["enableDownsampling"].get<bool>() == false);
+    // The removed key must never be written again.
+    CHECK(!vs["interferogramView"].contains("enableDownsampling"));
 
     // Restore into a fresh session: the latch arms with the window and the
     // saved axis convention (plotDefaults restores xAxisBase/maxAtZero first).
     WorkspaceSession ws2;
     ws2.key = "ifg-roundtrip-2";
     ws2.workspace.workspaceJson = {{"applications", {{"FTS Data Explorer", vs}}}};
-    ws2.enableDownsampling = false;   // matches the capture
     applyViewState(ws2);
     CHECK(ws2.pendingIfgXRestore);
     CHECK(ws2.last_x_min == 1234.5 && ws2.last_x_max == 6789.0);
@@ -2302,18 +2298,6 @@ void test17_ifgViewStateRoundTrip() {
     CHECK(ws2.maxAtZero == true);
     CHECK(ws2.ifgRestoreAxisBase == 1);
     CHECK(ws2.ifgRestoreMaxAtZero == true);
-    CHECK(ws2.ifgRestoreDownsampling == false);
-
-    // A decimation change between sessions is detectable: current=true while
-    // the saved window was captured with false → the render guard drops it.
-    WorkspaceSession ws3;
-    ws3.key = "ifg-roundtrip-3";
-    ws3.workspace.workspaceJson = ws2.workspace.workspaceJson;
-    ws3.enableDownsampling = true;
-    applyViewState(ws3);
-    CHECK(ws3.pendingIfgXRestore);
-    CHECK(ws3.ifgRestoreDownsampling == false);
-    CHECK(ws3.enableDownsampling != ws3.ifgRestoreDownsampling);
 
     // No saved window -> no latch; the first-load autoscale owns the view.
     WorkspaceSession ws4;
@@ -2325,16 +2309,19 @@ void test17_ifgViewStateRoundTrip() {
     CHECK(!ws4.pendingIfgXRestore);
     CHECK(ws4.last_x_min == 5.0 && ws4.last_x_max == 6.0);
 
-    // Legacy files lack enableDownsampling -> fall back to the current value.
+    // OLD ARCHIVES: workspace.json files written by earlier builds still carry
+    // "enableDownsampling". The key must be silently ignored — the window
+    // restore keeps working exactly as for a key-less file.
     WorkspaceSession ws5;
     ws5.key = "ifg-roundtrip-5";
     nlohmann::json legacy = vs;
-    legacy["interferogramView"].erase("enableDownsampling");
+    legacy["interferogramView"]["enableDownsampling"] = false;
     ws5.workspace.workspaceJson = {{"applications", {{"FTS Data Explorer", legacy}}}};
-    ws5.enableDownsampling = true;
     applyViewState(ws5);
     CHECK(ws5.pendingIfgXRestore);
-    CHECK(ws5.ifgRestoreDownsampling == true);
+    CHECK(ws5.last_x_min == 1234.5 && ws5.last_x_max == 6789.0);
+    CHECK(ws5.ifgRestoreAxisBase == 1);
+    CHECK(ws5.ifgRestoreMaxAtZero == true);
 
     std::printf("test17: IFG view-state round-trip OK\n");
 }
@@ -2409,12 +2396,12 @@ void test18_noEarlyReturnLeakFromT100() {
     std::printf("test18: no early-return leak OK\n");
 }
 
-// Regression for the inert 100% T view (2026-09): the >50k large-data gate
+// Regression for the inert 100% T view (2026-09): the old >50k large-data gate
 // (ImPlotFlags_NoInputs + the removed SpectralPlotFrame::enabled=false) made
 // the panel ignore the wheel and never arm shift+drag selection whenever the
 // transmittance grid exceeded 50k points. The panel now behaves like the
-// Spectrum view. Pins both properties: the display caches hold the full
-// resolution with downsampling on AND off, and the plot stays live at >50k
+// Spectrum view. Pins both properties: the display caches hold the FULL
+// resolution (decimation is draw-time only), and the plot stays live at >50k
 // points (shift+drag arms the selection, a wheel notch zooms).
 void test19_t100FullResInteractive() {
     std::printf("test19: T100 full-res caches + live input at >50k points...\n");
@@ -2446,20 +2433,17 @@ void test19_t100FullResInteractive() {
     ws.spectrum.cachedSpectra["s1"] = spec;
     ws.t100.lastKnownSelection = std::vector<std::string>{"s1"};
 
-    for (int variant = 0; variant < 2; ++variant) {
-        ws.enableDownsampling = (variant == 0);
-        ws.t100.cachedTransX.clear();
-        ws.t100.cachedTransY.clear();
-        ws.t100.fullResCachedTransX.clear();
-        ws.t100.fullResCachedTransY.clear();
-        ws.t100.transmittanceAvailable = false;
-        CHECK(ws.t100.computeTransmittanceForFile("s1"));
-        CHECK(ws.t100.cachedTransX["s1"].size() == N);
-        CHECK(ws.t100.cachedTransY["s1"].size() == N);
-        CHECK(ws.t100.cachedTransX["s1"] == ws.t100.fullResCachedTransX["s1"]);
-        CHECK(ws.t100.cachedTransY["s1"] == ws.t100.fullResCachedTransY["s1"]);
-    }
-    std::printf("test19: display caches full-res (downsampling on and off) OK\n");
+    ws.t100.cachedTransX.clear();
+    ws.t100.cachedTransY.clear();
+    ws.t100.fullResCachedTransX.clear();
+    ws.t100.fullResCachedTransY.clear();
+    ws.t100.transmittanceAvailable = false;
+    CHECK(ws.t100.computeTransmittanceForFile("s1"));
+    CHECK(ws.t100.cachedTransX["s1"].size() == N);
+    CHECK(ws.t100.cachedTransY["s1"].size() == N);
+    CHECK(ws.t100.cachedTransX["s1"] == ws.t100.fullResCachedTransX["s1"]);
+    CHECK(ws.t100.cachedTransY["s1"] == ws.t100.fullResCachedTransY["s1"]);
+    std::printf("test19: display caches full-res OK\n");
 
     // Live input at >50k points, headless: click to focus, scan for the plot
     // rect, then hold Shift while moving the mouse — the selection must arm
@@ -2531,6 +2515,121 @@ void test19_t100FullResInteractive() {
     ImGui::DestroyContext();
     appState.active = nullptr;
     std::printf("test19: live shift-select + wheel zoom at >50k points OK\n");
+}
+
+// Draw-time max-min decimation on a REAL ImPlot render (minmax_decimation.h +
+// decimatePlotCurve in spectral_plot.h). A 500k-sample interferogram must draw
+// a few points per pixel over the visible window — never the full 500k — while
+// the loaded arrays, the plot-X cache and the cursor's source arrays stay at
+// FULL resolution, and a zoom re-decimates to the narrower window. Also pins
+// that anti-aliasing is left ON (the >50k AA-disable is gone).
+void test21_drawTimeDecimation() {
+    std::printf("test21: draw-time max-min decimation (IFG render)...\n");
+
+    WorkspaceSession ws;
+    wireSessionPanels(appState, ws);
+    ws.key = "ifg-decimation";
+    ws.dataLoaded = true;
+    ws.datasetInfo.hasInterferograms = true;
+    ws.datasetInfo.hasReferenceChannel = true;
+    ws.xAxisBase = 0;              // sample index (no hilbert entry needed)
+    ws.autoFitYAxis = true;
+    ws.shouldAutoscale = true;
+
+    const size_t N = 500000;
+    InterferogramData d;
+    d.referenceDetector.resize(N);
+    d.primaryDetector.resize(N);
+    for (size_t i = 0; i < N; ++i) {
+        d.referenceDetector[i] = std::sin(0.001 * static_cast<double>(i));
+        d.primaryDetector[i] = std::cos(0.001 * static_cast<double>(i));
+    }
+    ws.loadedData.push_back(d);
+    ws.selectedFilenames.push_back("s1");
+
+    appState.active = &ws;
+    appState.activeTabKind = ActiveTabKind::Workspace;
+    appState.showWelcomeScreen = false;
+    appState.welcomeScreenInitialized = true;
+
+    IMGUI_CHECKVERSION();
+    ImGui::CreateContext();
+    ImPlot::CreateContext();
+    ImGuiIO& io = ImGui::GetIO();
+    io.DisplaySize = ImVec2(1280, 720);
+    io.DeltaTime = 1.0f / 60.0f;
+    unsigned char* pixels = nullptr;
+    int fw = 0, fh = 0;
+    io.Fonts->GetTexDataAsRGBA32(&pixels, &fw, &fh);
+    io.Fonts->SetTexID((ImTextureID)(intptr_t)1);
+
+    // A real plot area: without an explicit window size the panel would be
+    // auto-fitted to zero, and GetPlotSize() (the pixel budget source) would
+    // report 0 — the decimation falls back to `intervals = 1` there.
+    auto renderFrame = [&]() {
+        ImGui::NewFrame();
+        ImGui::SetNextWindowPos(ImVec2(40, 40), ImGuiCond_Always);
+        ImGui::SetNextWindowSize(ImVec2(900, 700), ImGuiCond_Always);
+        renderInterferogramPanel();
+        ImGui::Render();
+    };
+
+    // Frame 0 fits the X window; frame 1 draws against the fitted window.
+    renderFrame();
+    renderFrame();
+
+    const auto& e = ws.ifgPlotXCache["s1"];
+    CHECK(e.refX.size() == N);                  // plot-X cache: FULL resolution
+    CHECK(e.primX.size() == N);
+    CHECK(ws.loadedData[0].primaryDetector.size() == N);   // sources untouched
+    CHECK(ws.loadedData[0].referenceDetector.size() == N);
+    // The drawn buffer is decimated: a few points per pixel, ~4/px budget.
+    CHECK(!e.decPrim.outX.empty());
+    CHECK(e.decPrim.n == N);                    // keyed on the full-res pair
+    CHECK(e.decPrim.pixelWidth > 0);
+    CHECK(e.decPrim.outY.size() == e.decPrim.outX.size());
+    CHECK(e.decPrim.outX.size() < N / 10);
+    CHECK(e.decPrim.outX.size() <=
+          static_cast<size_t>(4 * e.decPrim.pixelWidth + 8));
+    // Endpoints of the VISIBLE subrange are always kept (the axis window may
+    // extend past the data, e.g. the sample-index autoscale goes to N).
+    CHECK(e.decPrim.outX.front() == 0.0);
+    CHECK(e.decPrim.outX.back() == static_cast<double>(N - 1));
+    CHECK(e.decPrim.outX.front() >= e.decPrim.visLo);
+    CHECK(e.decPrim.outX.back() <= e.decPrim.visHi);
+    const size_t wideCount = e.decPrim.outX.size();
+    const double* wideBuf = e.decPrim.outY.data();
+
+    // Cache reuse: an identical frame serves the same buffer (no recompute).
+    renderFrame();
+    CHECK(e.decPrim.outY.data() == wideBuf);
+    CHECK(e.decPrim.outX.size() == wideCount);
+
+    // Zoom: the visible window narrows -> the cache key changes and the drawn
+    // buffer shrinks to the new window (pixel-accurate at any zoom).
+    ws.shouldAutoscale = false;
+    ws.pendingIfgXRestore = true;               // one-shot restore latch
+    ws.ifgRestoreAxisBase = ws.xAxisBase;
+    ws.ifgRestoreMaxAtZero = ws.maxAtZero;
+    ws.last_x_min = 100000.0;
+    ws.last_x_max = 101000.0;
+    renderFrame();
+    renderFrame();
+    CHECK(e.decPrim.visLo > 99999.0 && e.decPrim.visLo < 100001.0);
+    CHECK(e.decPrim.visHi > 100999.0 && e.decPrim.visHi < 101001.0);
+    CHECK(e.decPrim.outX.size() < wideCount);
+    CHECK(e.decPrim.outX.front() >= 100000.0);
+    CHECK(e.decPrim.outX.back() <= 101000.0);
+
+    // Anti-aliasing stays ON at any data size (the >50k path no longer
+    // disables it) and the sources are still full resolution.
+    CHECK(ImGui::GetStyle().AntiAliasedLines == true);
+    CHECK(ws.loadedData[0].primaryDetector.size() == N);
+
+    ImPlot::DestroyContext();
+    ImGui::DestroyContext();
+    appState.active = nullptr;
+    std::printf("test21: draw-time decimation + full-res sources OK\n");
 }
 
 }  // namespace
@@ -2677,6 +2776,7 @@ int main() {
     test18_noEarlyReturnLeakFromT100();
     test19_t100FullResInteractive();
     test20_experimentReferencePolicy();
+    test21_drawTimeDecimation();
     std::printf("fts_session_roundtrip: all %d checks passed\n", g_checks);
     return 0;
 }

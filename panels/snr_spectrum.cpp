@@ -162,13 +162,15 @@ void SnrSpectrum::renderSnrContents(bool showTrackingCursor) {
         plot.setupAxes(f);
 
         {
-            const double* plotData = cachedSnrY.data();
+            // Draw-time max-min decimation (display-only: cachedSnrY stays
+            // full resolution for the cursor and every export path).
+            const DecimatedCurve curve = decimatePlotCurve(
+                cachedSnrX, cachedSnrY, displayFingerprint(cachedSnrY), decimateCache_);
 
             ImPlotSpec spec;
             spec.LineColor = ImVec4(0.75f, 0.25f, 0.15f, 1.0f);
             spec.LineWeight = 2.0f;
-            ImPlot::PlotLine("SNR", cachedSnrX.data(), plotData,
-                             cachedSnrY.size(), spec);
+            ImPlot::PlotLine("SNR", curve.x, curve.y, curve.count, spec);
         }
 
         plot.tickInPlot(f);

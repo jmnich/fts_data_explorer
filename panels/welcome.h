@@ -11,7 +11,8 @@ void renderWelcomeScreen(AppState& appState, AppConfig& config,
                          const std::string& configFilePath, bool showPopup = true);
 
 // Top-right overlay on the launch welcome screen (where no ribbon menu is
-// shown): two stacked buttons, "User manual" and "About". Anchored to the
+// shown): three stacked buttons, "User manual", "About" and "Update" (the
+// latter forces an updater check, dev builds included). Anchored to the
 // viewport, independent of the welcome window.
 void renderWelcomeCornerButtons(AppState& appState);
 

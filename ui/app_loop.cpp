@@ -925,8 +925,6 @@ void handleKeyboardNavigation(const std::vector<std::string>& csvFiles,
                              std::vector<InterferogramData>& rawDataCache, 
                              bool& dataLoaded, 
                              const std::vector<std::string>& sortedFiles, 
-                             bool enableDownsampling, 
-                             size_t maxPointsBeforeDownsampling, 
                              size_t maxSelectableFiles) {
     // WantCaptureKeyboard: an active text field consumes Up/Down for caret
     // movement; without this guard the file list would jump on every caret key.
@@ -968,19 +966,7 @@ void handleKeyboardNavigation(const std::vector<std::string>& csvFiles,
                             return;
                         }
                         InterferogramData data = loadInterferogram(appState, fullPath);
-                        InterferogramData rawData = data; // Store raw data before any processing
-                        
-                        // Apply downsampling
-                        if (enableDownsampling && data.referenceDetector.size() > maxPointsBeforeDownsampling) {
-                            size_t localDownsampleFactor = data.referenceDetector.size() / appState.maxPointsBeforeDownsampling + 1;
-                            std::vector<double> downsampledRef, downsampledPrim;
-                            for (size_t j = 0; j < data.referenceDetector.size(); j += localDownsampleFactor) {
-                                downsampledRef.push_back(data.referenceDetector[j]);
-                                downsampledPrim.push_back(data.primaryDetector[j]);
-                            }
-                            data.referenceDetector = downsampledRef;
-                            data.primaryDetector = downsampledPrim;
-                        }
+                        InterferogramData rawData = data; // Store raw data (full resolution)
                         
                         // Enforce 5-file limit with FIFO behavior
                         if (selectedFiles.size() >= maxSelectableFiles) {
@@ -1613,7 +1599,6 @@ void AppLoop::handleInput() {
         if (!wsActive && !envActive) {
             appState.yKeyPressedLastFrame = false;
             appState.aKeyPressedLastFrame = false;
-            appState.dKeyPressedLastFrame = false;
             appState.qKeyPressedLastFrame = false;
         } else if (wsActive) {
         appState.active->multiSelectMode = ImGui::GetIO().KeyCtrl;
@@ -1631,7 +1616,6 @@ void AppLoop::handleInput() {
                 glfwGetKey(window_, GLFW_KEY_RIGHT_CONTROL) == GLFW_PRESS;
             bool yKeyPressed = glfwGetKey(window_, GLFW_KEY_Y) == GLFW_PRESS && ctrlHeld;
             bool aKeyPressed = glfwGetKey(window_, GLFW_KEY_A) == GLFW_PRESS && ctrlHeld;
-            bool dKeyPressed = glfwGetKey(window_, GLFW_KEY_D) == GLFW_PRESS && ctrlHeld;
             bool qKeyPressed = glfwGetKey(window_, GLFW_KEY_Q) == GLFW_PRESS && ctrlHeld;
             
             // 'Ctrl+Y' - Toggle auto-fit Y-axis (only on initial press)
@@ -1657,63 +1641,7 @@ void AppLoop::handleInput() {
                 appState.active->shouldAutoscale = true;
             }
             
-            // 'Ctrl+D' - Toggle downsampling (only on initial press)
-            if (dKeyPressed && !appState.dKeyPressedLastFrame) {
-                appState.active->enableDownsampling = !appState.active->enableDownsampling;
-                appState.active->touchIfgView();
-                appState.active->hilbertXCache.clear();
-                if (appState.active->dataLoaded) {
-                    // Reload all selected files with new downsampling setting while preserving selection
-                    std::vector<InterferogramData> reloadedData;
-                    for (const auto& filePath : appState.active->selectedFiles) {
-                        try {
-                            InterferogramData data = loadInterferogram(appState, filePath);
-                            
-                            // Apply downsampling if enabled and dataset is large
-                            if (appState.active->enableDownsampling && data.referenceDetector.size() > appState.maxPointsBeforeDownsampling) {
-                                size_t localDownsampleFactor = data.referenceDetector.size() / appState.maxPointsBeforeDownsampling + 1;
-                                
-                                // Downsample both reference and primary detectors
-                                std::vector<double> downsampledRef, downsampledPrim;
-                                for (size_t j = 0; j < data.referenceDetector.size(); j += localDownsampleFactor) {
-                                    downsampledRef.push_back(data.referenceDetector[j]);
-                                    downsampledPrim.push_back(data.primaryDetector[j]);
-                                }
-                                data.referenceDetector = downsampledRef;
-                                data.primaryDetector = downsampledPrim;
-                            }
-                            
-                            reloadedData.push_back(data);
-                        } catch (const std::exception& e) {
-                            std::cerr << "Error reloading file: " << e.what() << std::endl;
-                        }
-                    }
-                    
-                    if (!reloadedData.empty()) {
-                        appState.active->loadedData = reloadedData;
-                        // Also update raw data cache - need to reload raw data
-                        // IMPORTANT: We need to reload the ORIGINAL raw data, not the processed data
-                        appState.active->rawDataCache.clear();
-                        size_t reloadedIdx = 0;
-                        for (const auto& file : appState.active->selectedFiles) {
-                            try {
-                                InterferogramData rawData = loadInterferogram(appState, file);
-                                appState.active->rawDataCache.push_back(rawData);
-                            } catch (const std::exception& e) {
-                                std::cerr << "Error reloading raw data for spectrum: " << e.what() << std::endl;
-                                if (reloadedIdx < reloadedData.size())
-                                    appState.active->rawDataCache.push_back(reloadedData[reloadedIdx]);
-                            }
-                            reloadedIdx++;
-                        }
-                        // Force X-axis to show all data when downsampling is toggled (same behavior as menu)
-                        appState.active->zoomRange = {0, 0};
-                        appState.active->shouldAutoscale = true;
-                        appState.active->forceXAutofit = true; // Set global flag to force X-axis autofit
-                    }
-                }
-            }
-            }  // wsActive-only shortcuts (Ctrl+Y/A/D touch appState.active)
+            }  // wsActive-only shortcuts (Ctrl+Y/A touch appState.active)
 
             // 'Ctrl+Q' - Toggle tracking cursor (only on initial press).
             // Workspace: spectrum view cursor. Experiment (either type):
@@ -1733,14 +1661,12 @@ void AppLoop::handleInput() {
             // Update key state tracking for next frame
             appState.yKeyPressedLastFrame = yKeyPressed;
             appState.aKeyPressedLastFrame = aKeyPressed;
-            appState.dKeyPressedLastFrame = dKeyPressed;
             appState.qKeyPressedLastFrame = qKeyPressed;
         } else {
             // Reset key states when keyboard is captured (e.g., typing in text field)
             appState.yKeyPressedLastFrame = false;
             appState.aKeyPressedLastFrame = false;
             appState.qKeyPressedLastFrame = false;
-            appState.dKeyPressedLastFrame = false;
         }
 
         // 'Ctrl+S' - Save EVERYTHING (any tab kind: workspace, session,
@@ -1826,7 +1752,7 @@ void AppLoop::handleInput() {
         const std::vector<std::string> selBeforeNav = appState.active->selectedFiles;
         handleKeyboardNavigation(appState.active->csvFiles, appState.active->currentSortedFileIndex, appState.active->filesChanged, appState.active->keyboardNavigation,
                                 appState.active->shiftSelectMode, appState.active->selectedFiles, appState.active->selectedFilenames, appState.active->loadedData, appState.active->rawDataCache, appState.active->dataLoaded, 
-                                appState.active->sortedFiles, appState.active->enableDownsampling, appState.maxPointsBeforeDownsampling, appState.MAX_SELECTABLE_FILES);
+                                appState.active->sortedFiles, appState.MAX_SELECTABLE_FILES);
         if (appState.active->selectedFiles != selBeforeNav)
             appState.active->touchIfgView();
         
@@ -1900,23 +1826,10 @@ void AppLoop::handleInput() {
                 appState.active->rawDataCache.clear();
                 appState.active->rawDataCache.push_back(data);
                 
-                // Create a copy for processing (downsampling, etc.)
+                // Loaded data is always FULL resolution: display decimation is
+                // draw-time only (never touches the loaded/raw vectors).
                 InterferogramData processedData = data;
-                
-                // Apply downsampling if enabled and dataset is large
-                if (appState.active->enableDownsampling && processedData.referenceDetector.size() > appState.maxPointsBeforeDownsampling) {
-                    size_t localDownsampleFactor = processedData.referenceDetector.size() / appState.maxPointsBeforeDownsampling + 1;
-                    
-                    // Downsample both reference and primary detectors
-                    std::vector<double> downsampledRef, downsampledPrim;
-                    for (size_t i = 0; i < processedData.referenceDetector.size(); i += localDownsampleFactor) {
-                        downsampledRef.push_back(processedData.referenceDetector[i]);
-                        downsampledPrim.push_back(processedData.primaryDetector[i]);
-                    }
-                    processedData.referenceDetector = downsampledRef;
-                    processedData.primaryDetector = downsampledPrim;
-                }
-                
+
                 // For single selection (no Ctrl), replace current selection
                 appState.active->loadedData.clear();
                 // DON'T clear raw data cache - we need it for spectrum calculation!
@@ -2173,16 +2086,6 @@ void AppLoop::renderUI() {
             }
         }
 
-        // Conditionally disable anti-aliasing for large datasets (>50k points).
-        // Guarded: the active pointer is null while no workspace tab exists
-        // (launch welcome / go-home), and after a tab switch loadedData may be
-        // empty while dataLoaded is still latched — never index [0] without
-        // the empty check.
-        if (appState.active && appState.active->dataLoaded && !appState.active->loadedData.empty() &&
-            appState.active->loadedData[0].dataSize() > 50000) {
-            ImGui::GetStyle().AntiAliasedLines = false;
-        }
-        
         // Show welcome screen if no data is loaded and we haven't initialized yet
         if (appState.showWelcomeScreen && !appState.welcomeScreenInitialized && !updaterModal) {
             // While a workspace-discard/save flow is pending, keep the welcome
@@ -2196,9 +2099,13 @@ void AppLoop::renderUI() {
                           && !appState.showUnsavedPrompt
                           && !appState.showStaleDropPrompt;
             renderWelcomeScreen(appState, config_, configFilePath_, showPopup);
-            // The ribbon menu is absent on the welcome screen, so About/User
-            // manual live in a viewport corner overlay. renderAboutPopup must
-            // run in-frame or the corner About button would open nothing.
+            // The ribbon menu is absent on the welcome screen, so
+            // User manual/About/Update live in a viewport corner overlay.
+            // renderAboutPopup must run in-frame or the corner About button
+            // would open nothing; the corner Update button forces an updater
+            // check (updater::render at the top of the frame draws its modal
+            // over the backdrop, and the welcome screen reappears after it
+            // closes because this whole block is gated on !updaterModal).
             renderWelcomeCornerButtons(appState);
             renderAboutPopup();
         }

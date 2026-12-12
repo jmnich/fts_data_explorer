@@ -17,7 +17,7 @@ enum class UpdatePhase {
 
 struct UpdateCheckConfig {
     std::string repoSlug;        // "owner/repo", no scheme
-    std::string currentVersion;  // APP_VERSION, e.g. "26.11.0"
+    std::string currentVersion;  // APP_VERSION, e.g. "26.11.0" or "26.11.0 (dev)"
 };
 
 struct ReleaseInfo {

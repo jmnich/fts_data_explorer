@@ -111,13 +111,11 @@ public:
     // The render-time guard is required: app_loop re-arms shouldAutoscale after
     // applyViewState on first load.
     bool pendingIfgXRestore = false;
-    // Axis conventions / decimation the pending window was saved under. A
-    // mismatch at render time drops the latch: a sample-index window is
-    // meaningless in OPD mode (and vice versa), and a decimated window in
-    // full-resolution data (or the reverse) can land outside the data.
+    // Axis conventions the pending window was saved under. A mismatch at render
+    // time drops the latch: a sample-index window is meaningless in OPD mode
+    // (and vice versa).
     int  ifgRestoreAxisBase = 0;
     bool ifgRestoreMaxAtZero = false;
-    bool ifgRestoreDownsampling = true;
     float last_ref_y_min = 0.0f, last_ref_y_max = 0.0f;
     float last_prim_y_min = 0.0f, last_prim_y_max = 0.0f;
     bool leftArrowPressedLastFrame = false;
@@ -125,7 +123,6 @@ public:
     bool leftArrowHandleFlag = false;
     bool rightArrowHandleFlag = false;
     bool isFirstDataLoad = true;
-    bool enableDownsampling = true;
 
     // HITRAN gas-marker settings (shared by the Spectrum and Average plots in
     // this workspace tab). enabled[i] <-> kHitranGases[i] (multi-select).
@@ -149,11 +146,11 @@ public:
 
     // ── interferogram plot-input caches (per-frame X recompute elimination) ──
     // Revision bumped by touchIfgView() at every xAxisBase / maxAtZero /
-    // enableDownsampling / selection mutator (interferogram_view buttons,
-    // Ctrl+A / Ctrl+D, view-state restore, selection reloads). A missed bump
-    // shows as a silently wrong X axis that survives zoom/pan, so the
-    // per-frame key check in interferogram_view.cpp is a mandatory defensive
-    // backstop on top of the revision.
+    // selection mutator (interferogram_view buttons, Ctrl+A, view-state
+    // restore, selection reloads). A missed bump shows as a silently wrong X
+    // axis that survives zoom/pan, so the per-frame key check in
+    // interferogram_view.cpp is a mandatory defensive backstop on top of the
+    // revision.
     std::uint64_t ifgViewRevision = 0;
     void touchIfgView() { ++ifgViewRevision; }
 
@@ -167,7 +164,6 @@ public:
         std::uint64_t rev = 0;
         int axisBase = -1;
         bool maxAtZero = false;
-        bool downsampling = false;
         float laserWavelength = 0.0f;
         int correctionMethod = -1;
         float prominence = 0.0f;
@@ -182,8 +178,20 @@ public:
         // (OPD mode without a hilbert entry).
         std::vector<double> refX;
         std::vector<double> primX;
+        // Draw-time max-min decimation caches for the two plot lines (the X/Y
+        // arrays above stay FULL resolution — decimation lives only in these
+        // frame-local buffers). Cleared whenever the entry is rebuilt.
+        MinMaxDecimateCache decRef;
+        MinMaxDecimateCache decPrim;
     };
     std::map<std::string, IfgPlotXEntry> ifgPlotXCache;
+
+    // Draw-time decimation cache for the apodization-window overlay line (one
+    // overlay at a time — file 0, primary plot), plus the index ramp the
+    // sample-num X variant needs (cached so the overlay does not re-allocate a
+    // full-length ramp every frame).
+    MinMaxDecimateCache ifgApodDecimate;
+    std::vector<double> ifgApodIndexX;
 
     // Full-res peak index per fileId (replaces the per-frame max_element).
     struct PeakIdxEntry {
@@ -255,8 +263,8 @@ void executePendingSwap(AppState& s);
 // runs once at session creation).
 void wireSessionPanels(AppState& s, WorkspaceSession& ws);
 
-// Apply the config-backed session defaults (enableDownsampling, autoFitYAxis,
-// showPeakIndicators, currentDirectory) to a NEW session — the M4.5 successor
+// Apply the config-backed session defaults (autoFitYAxis, showPeakIndicators,
+// currentDirectory) to a NEW session — the M4.5 successor
 // of the old startup-time flat-fields application, which had no session to
 // write to (the app launches behind the welcome).
 void applySessionDefaults(AppState& s, WorkspaceSession& ws);

@@ -216,7 +216,7 @@ void renderMainMenuBar(AppConfig& config, const std::string& configFilePath,
                 // Help menu
                 if (ImGui::BeginMenu("Help"))
                 {
-                    if (ImGui::MenuItem("Check for updates...")) {
+                    if (ImGui::MenuItem("Check for updates")) {
                         updater::requestManualCheck();
                     }
                     if (ImGui::MenuItem("User manual")) {

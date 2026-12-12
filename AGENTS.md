@@ -26,7 +26,7 @@ FTS Data Explorer is a scientific GUI for rapid exploration of fourier spectrome
 | Panel | Purpose |
 |-------|---------|
 | **Interferogram View** | 2 stacked plots (reference + primary), shared X. Zoom/pan/shift+drag/ESC. |
-| **Interferogram controls** | X-axis base, max-at-zero, auto-fit Y, downsample. |
+| **Interferogram controls** | X-axis base, max-at-zero, auto-fit Y. |
 | **Metadata** | All metadata for selected file. |
 | **Files** | File list, checkboxes for Average/SNR/Allan/T100, x to delete (confirm popup), Ctrl+click multi-select (max 5). |
 | **Spectrum** | FFT controls + spectrum plot. |
@@ -36,7 +36,7 @@ FTS Data Explorer is a scientific GUI for rapid exploration of fourier spectrome
 | **100% T** | Transmittance curves, energy ratios, std dev. |
 | **HITRAN Gas Markers** | Per-gas checkbox overlays (8 gases), strength threshold + smoothing; markers drawn on Spectrum/Average plots. |
 
-**Interaction (all plots):** Shift+drag = X range select. Mouse wheel = zoom. Arrows = pan (10%) / navigate files. ESC = reset zoom. Ctrl+Y = auto-fit Y, Ctrl+A = max-at-zero, Ctrl+D = downsample (Interferogram View only). In the Interferogram View, >50k points: auto-downsample, no AA, `NoInputs`, "LARGE DATA" indicator. All other plot panels (Spectrum/Average/SNR/Allan/100% T) plot full-resolution curves and stay interactive at any data size — the 100% T display caches are never decimated.
+**Interaction (all plots):** Shift+drag = X range select. Mouse wheel = zoom. Arrows = pan (10%) / navigate files. ESC = reset zoom. Ctrl+Y = auto-fit Y, Ctrl+A = max-at-zero. Every plot draws through an **always-on, silent max-min decimation** (`panels/minmax_decimation.h` core + `decimatePlotCurve` in `panels/spectral_plot.h`): ~4 points per pixel over the VISIBLE X window (min+max per chunk emitted in original index order, endpoints always kept), recomputed on zoom/resize/data change because the cache key is (source pointers, n, data version, pixel width, visible range). No config, no toggle, no indicator. Decimation is **display-only** — the drawn buffer is a frame-local copy, so calculations, caches (`cachedSpectra`, T100 display caches, `rawDataCache`) and every export path (`-w`, CSV) stay at FULL resolution, and the tracking cursor reads the FULL-RESOLUTION arrays (never the decimated ones). All plots stay fully interactive (AA on, no `NoInputs`) at any data size, and AutoFit/RangeFit Y are unaffected because max-min preserves the extremes.
 
 **Modal styling** (`core/popup_utils.h`): all dialogs use the "Saved"-toast look — rounded-8 corners, 2px accent border, dark fill, no title bar (`NoTitleBar`), plus the 3px accent ring via `drawModalAccentFrame`. Frame every modal with the `beginModal(width, accent, pinWidth)` / `endModal()` pair (`endModal()` unconditionally after the `BeginPopupModal` if-block so styles always pop; `pinWidth=false` for resizable dialogs like Convert). Titles move into a body label when the header is removed — never drop the title text. The Welcome screen, native FileBrowser dialogs, and the FPS HUD are exempt.
 
@@ -200,7 +200,7 @@ Format: `<YY>.<MM>.<minor>` from `VERSION` file. `./build_script.sh` shows last 
 
 # Testing
 
-Test data lives in `playground/test_data/` (there is no `example_datasets/`). Visual plot verification is manual. See `playground/README.md` for the demo index. All regression tests live in `test_harness/` (tests 1-18). Converter-dependent tests (test18) need `FTS_CONVERTERS_DIR` pointing at a `fts_data_explorer_converters` checkout; Python tests need h5py/numpy/matplotlib:
+Test data lives in `playground/test_data/` (there is no `example_datasets/`). Visual plot verification is manual. See `playground/README.md` for the demo index. All regression tests live in `test_harness/` (tests 1-21). Converter-dependent tests (test18) need `FTS_CONVERTERS_DIR` pointing at a `fts_data_explorer_converters` checkout; Python tests need h5py/numpy/matplotlib:
 
 - **Headless demos** (converter script invoked directly, then process `-w`): `python3 playground/headless_demo/basic_<name>/demo_<name>.py` (spectrum_hilbert, spectrum_peakfinding, average_spectrum, snr, t100, allan; outputs -> `playground/outputs/`). Batch-artifact outputs (Average/SNR/Allan/T100) are deterministic — the common grid is taken from the first file in natural sort order (`chooseCommonGrid`). Single-spectrum outputs are byte-stable.
 
@@ -210,21 +210,23 @@ Test data lives in `playground/test_data/` (there is no `example_datasets/`). Vi
 drives the real headless binary on real datasets and compares against an
 independent Python reimplementation + frozen golden `.h5` archives. Tests
 11-13 drive the three roundtrip binaries (`fts_hdf_roundtrip`,
-`fts_multi_workspace_roundtrip`, `fts_session_roundtrip`). Tests 14-17
+`fts_multi_workspace_roundtrip`, `fts_session_roundtrip`). Tests 14-17 and 21
 compile and run standalone C++ assert tests (batch recipes, HITRAN bands,
-resample grid, text wrapping). Test 18 runs the HDF5 conformance closed
-loop (converter -> .h5 -> C++ -w -> validator). Tests 11-18 are skipped
-gracefully when their binary/dependency is absent.
+resample grid, text wrapping, max-min decimation). Test 18 runs the HDF5
+conformance closed loop (converter -> .h5 -> C++ -w -> validator); tests 19-20
+cover the auto-updater. Tests 11-18 are skipped gracefully when their
+binary/dependency is absent.
 
 ```
 python3 test_harness/run_tests.py [-v] [--only test1,test4] [--list]
 ```
 
-18 tests covering the full pipeline (spectrum, X-correction, parameter matrix,
+21 tests covering the full pipeline (spectrum, X-correction, parameter matrix,
 average, SNR, T100, T100-stddev, Allan, absorbance experiment, comparator),
 structural round-trips (HDF5 exchange layer, multi-workspace container,
 session park/resume), standalone unit checks (batch recipes, HITRAN bands,
-resample grid, text wrapping), and HDF5 conformance (converter closed loop).
+resample grid, text wrapping, max-min decimation), the auto-updater and HDF5
+conformance (converter closed loop).
 See `test_harness/test_instruction.md` for the canonical standards and the
 how-to-add-a-test recipe. `reference_input/` and `reference_output/` hold
 git-tracked data; `output/` and `temporary/` are gitignored runtime artifacts.

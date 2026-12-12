@@ -1085,6 +1085,15 @@ void T100Spectrum::renderT100Contents(bool showTrackingCursor) {
     float rowRatios[2] = {plotHeight, stdPlotHeight};
     // Plot rect for the stale-warning overlay (main transmittance plot).
     ImVec2 mainPlotPos(0.0f, 0.0f), mainPlotSize(0.0f, 0.0f);
+    // The draw-time decimation caches are per file: drop the ones whose curve
+    // is gone (cachedTransX/Y are cleared on every recompute) so they can never
+    // outlive their sources.
+    for (auto it = transDecimate_.begin(); it != transDecimate_.end();) {
+        if (cachedTransX.find(it->first) == cachedTransX.end())
+            it = transDecimate_.erase(it);
+        else
+            ++it;
+    }
     plot.armPendingLimits(f);
     if (ImPlot::BeginSubplots(workspacePlotId("T100Stack").c_str(), rows, 1,
             ImVec2(-1, stddevAvailable
@@ -1110,8 +1119,12 @@ void T100Spectrum::renderT100Contents(bool showTrackingCursor) {
             ImPlotSpec spec;
             spec.LineColor = getT100LineColor(i);
             spec.LineWeight = 2.0f;
-            ImPlot::PlotLine(fileId.c_str(), xIt->second.data(), yIt->second.data(),
-                             yIt->second.size(), spec);
+            // Draw-time max-min decimation (display-only: cachedTransX/Y stay
+            // full resolution for the cursor, the workspace mirror and export).
+            const DecimatedCurve curve = decimatePlotCurve(
+                xIt->second, yIt->second, displayFingerprint(yIt->second),
+                transDecimate_[fileId]);
+            ImPlot::PlotLine(fileId.c_str(), curve.x, curve.y, curve.count, spec);
         }
 
         // 100% guideline
@@ -1215,8 +1228,12 @@ void T100Spectrum::renderT100Contents(bool showTrackingCursor) {
         ImPlotSpec stdSpec;
         stdSpec.LineColor = ImVec4(0.1f, 0.6f, 0.7f, 1.0f);
         stdSpec.LineWeight = 2.0f;
-        ImPlot::PlotLine("##T100StdDevLine", cachedStdX.data(), cachedStdY.data(),
-                         cachedStdY.size(), stdSpec);
+        // Draw-time max-min decimation (display-only; cachedStdY stays full
+        // resolution for the cursor).
+        const DecimatedCurve stdCurve = decimatePlotCurve(
+            cachedStdX, cachedStdY, displayFingerprint(cachedStdY), stdDecimate_);
+        ImPlot::PlotLine("##T100StdDevLine", stdCurve.x, stdCurve.y, stdCurve.count,
+                         stdSpec);
 
         // Shift+drag X-range selection (bugfix: was main-plot-only). The
         // committed pending range is applied pre-BeginPlot on the shared X
