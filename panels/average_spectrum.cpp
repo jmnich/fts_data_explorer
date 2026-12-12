@@ -137,11 +137,18 @@ void AverageSpectrum::renderAverageContents(bool showTrackingCursor) {
             for (double& x : cachedAverageX)
                 x = SpectralToolbox::convertXValue(x, oldU, newU);
         }
-        // Mid-batch unit switch (N3): already-buffered worker results were
-        // converted to the old unit at poll time — keep them consistent.
-        for (auto& [fid, ps] : fileResults_)
-            for (double& x : ps.spectrumX)
-                x = SpectralToolbox::convertXValue(x, oldU, newU);
+        // Mid-batch unit switch (N3): normalize each buffered worker result from
+        // its OWN recorded unit. Entries polled in the same frame as the switch
+        // are already in the new unit; converting them from fromUnit again would
+        // double-convert (cm-1<->um inverts, so the values would silently stay
+        // in the old unit while the axis title shows the new one).
+        for (auto& [fid, ps] : fileResults_) {
+            int stamp = fromUnit;
+            auto uit = fileResultUnits_.find(fid);
+            if (uit != fileResultUnits_.end()) stamp = uit->second;
+            SpectralToolbox::convertStampedX(ps.spectrumX, stamp, toUnit);
+            fileResultUnits_[fid] = stamp;
+        }
         for (double& x : calcCommonX)
             x = SpectralToolbox::convertXValue(x, oldU, newU);
     };
@@ -315,7 +322,7 @@ void AverageSpectrum::startCalculation() {
     pendingFutures_.clear();
     pendingFileIds_.clear();
     pendingUnits_.clear();
-    fileResults_.clear();
+    fileResults_.clear(); fileResultUnits_.clear();
     completedCount_ = 0;
     totalSubmitted_ = 0;
 }
@@ -331,7 +338,7 @@ bool AverageSpectrum::tickCalculation() {
         pendingFutures_.clear();
         pendingFileIds_.clear();
         pendingUnits_.clear();
-        fileResults_.clear();
+        fileResults_.clear(); fileResultUnits_.clear();
         calcValidFiles = 0;
 
         double refLaser = appState->active->spectrum.refLaserTextbox;
@@ -414,8 +421,10 @@ bool AverageSpectrum::tickCalculation() {
                     for (double& x : ps.spectrumX)
                         x = SpectralToolbox::convertXValue(x, oldU, newU);
                 }
-                if (!ps.spectrumX.empty() && !ps.spectrumY.empty())
+                if (!ps.spectrumX.empty() && !ps.spectrumY.empty()) {
                     fileResults_[pendingFileIds_[fi]] = std::move(ps);
+                    fileResultUnits_[pendingFileIds_[fi]] = plot.xUnitSelector;
+                }
             } catch (const std::exception& e) {
                 fprintf(stderr, "WARNING: Skipping failed file in average calculation: %s\n", e.what());
                 totalSubmitted_--;
@@ -449,7 +458,7 @@ bool AverageSpectrum::tickCalculation() {
                 }
             }
         }
-        fileResults_.clear();
+        fileResults_.clear(); fileResultUnits_.clear();
         pendingFileIds_.clear();
         pendingUnits_.clear();
         if (calcValidFiles > 0) {
@@ -534,9 +543,15 @@ void renderAveragePanel() {
                     if (avg.averageAvailable)
                         for (double& x : avg.cachedAverageX)
                             x = SpectralToolbox::convertXValue(x, fromU, toU);
-                    for (auto& [fid, ps] : avg.fileResults_)
-                        for (double& x : ps.spectrumX)
-                            x = SpectralToolbox::convertXValue(x, fromU, toU);
+                    // Buffered worker results carry their own unit stamps (an
+                    // entry polled after the switch is already in toU).
+                    for (auto& [fid, ps] : avg.fileResults_) {
+                        int stamp = prevUnit;
+                        auto uit = avg.fileResultUnits_.find(fid);
+                        if (uit != avg.fileResultUnits_.end()) stamp = uit->second;
+                        SpectralToolbox::convertStampedX(ps.spectrumX, stamp, avg.plot.xUnitSelector);
+                        avg.fileResultUnits_[fid] = stamp;
+                    }
                     for (double& x : avg.calcCommonX)
                         x = SpectralToolbox::convertXValue(x, fromU, toU);
                 }

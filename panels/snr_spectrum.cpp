@@ -98,10 +98,16 @@ void SnrSpectrum::renderSnrContents(bool showTrackingCursor) {
             for (double& x : cachedSnrX)
                 x = SpectralToolbox::convertXValue(x, oldU, newU);
         }
-        // Mid-batch unit switch (N3): keep buffered worker results consistent.
-        for (auto& [fid, ps] : fileResults_)
-            for (double& x : ps.spectrumX)
-                x = SpectralToolbox::convertXValue(x, oldU, newU);
+        // Mid-batch unit switch (N3): normalize each buffered worker result from
+        // its OWN recorded unit — an entry polled in the same frame as the
+        // switch is already in the new unit and must not be converted twice.
+        for (auto& [fid, ps] : fileResults_) {
+            int stamp = fromUnit;
+            auto uit = fileResultUnits_.find(fid);
+            if (uit != fileResultUnits_.end()) stamp = uit->second;
+            SpectralToolbox::convertStampedX(ps.spectrumX, stamp, toUnit);
+            fileResultUnits_[fid] = stamp;
+        }
         for (double& x : calcCommonX)
             x = SpectralToolbox::convertXValue(x, oldU, newU);
     };
@@ -230,7 +236,7 @@ void SnrSpectrum::startCalculation() {
     pendingFutures_.clear();
     pendingFileIds_.clear();
     pendingUnits_.clear();
-    fileResults_.clear();
+    fileResults_.clear(); fileResultUnits_.clear();
     completedCount_ = 0;
     totalSubmitted_ = 0;
 }
@@ -246,7 +252,7 @@ bool SnrSpectrum::tickCalculation() {
         pendingFutures_.clear();
         pendingFileIds_.clear();
         pendingUnits_.clear();
-        fileResults_.clear();
+        fileResults_.clear(); fileResultUnits_.clear();
         calcValidFiles = 0;
         calcStats.clear();
 
@@ -329,8 +335,10 @@ bool SnrSpectrum::tickCalculation() {
                     for (double& x : ps.spectrumX)
                         x = SpectralToolbox::convertXValue(x, oldU, newU);
                 }
-                if (!ps.spectrumX.empty() && !ps.spectrumY.empty())
+                if (!ps.spectrumX.empty() && !ps.spectrumY.empty()) {
                     fileResults_[pendingFileIds_[fi]] = std::move(ps);
+                    fileResultUnits_[pendingFileIds_[fi]] = plot.xUnitSelector;
+                }
             } catch (const std::exception& e) {
                 fprintf(stderr, "WARNING: Skipping failed file in SNR calculation: %s\n", e.what());
                 totalSubmitted_--;
@@ -364,7 +372,7 @@ bool SnrSpectrum::tickCalculation() {
                 }
             }
         }
-        fileResults_.clear();
+        fileResults_.clear(); fileResultUnits_.clear();
         pendingFileIds_.clear();
         pendingUnits_.clear();
         if (calcValidFiles > 1) {

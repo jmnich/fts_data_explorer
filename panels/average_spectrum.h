@@ -50,6 +50,10 @@ public:
     std::vector<std::string> pendingFileIds_;   // parallel to pendingFutures_
     std::vector<int> pendingUnits_;             // submit-time xUnit per future (N3)
     std::map<std::string, SpectralToolbox::ProcessedSpectrum> fileResults_;  // buffer
+    // Unit each fileResults_ entry's X is currently in (set at poll time after
+    // the N3 conversion) — the tick-time unit switch normalizes per entry, so
+    // an entry polled in the same frame as the switch is not converted twice.
+    std::map<std::string, int> fileResultUnits_;
     std::atomic<int> completedCount_{0};
     int totalSubmitted_{0};
     bool batchActive_{false};

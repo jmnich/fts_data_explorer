@@ -258,6 +258,18 @@ public:
     /// Returns @p value unchanged if from == to.
     static double convertXValue(double value, SpectrumXUnit from, SpectrumXUnit to);
 
+    /// Normalize a buffered X vector from its recorded unit stamp to @p toUnit,
+    /// updating the stamp. Exactly-once per entry regardless of poll/switch
+    /// ordering — converting twice is NOT idempotent (cm-1<->um inverts through
+    /// 1e4/x, so a double conversion silently returns the original unit's values).
+    static inline void convertStampedX(std::vector<double>& x, int& stamp, int toUnit) {
+        if (stamp == toUnit) return;
+        const auto from = static_cast<SpectrumXUnit>(stamp);
+        const auto to = static_cast<SpectrumXUnit>(toUnit);
+        for (double& v : x) v = convertXValue(v, from, to);
+        stamp = toUnit;
+    }
+
     // ---- interferogram axis -----------------------------------------------
 
     /**
