@@ -647,9 +647,10 @@ static bool computeAndExport(const HeadlessConfig& cfg) {
         computedOk = appState.active->snrSpectrum.snrAvailable;
     } else if (ot == "Allan-Werle 3D" || ot == "Allan-Werle slice") {
         // F3: no pre-compute loop — AllanVariance phase 0 re-reads every file
-        // via workspaceRead in its own workers and never consults
-        // spectrum.cachedSpectra. The removed loop's only effect was
-        // wsMirrorSpectrum persisting unwanted spectra/spec_* members.
+        // via workspaceReadForCalc (trimmed; full density only for an identity
+        // trim) in its own workers and never consults spectrum.cachedSpectra.
+        // The removed loop's only effect was wsMirrorSpectrum persisting
+        // unwanted spectra/spec_* members.
         if (countCheckedFiles() < 2) {
             std::cerr << "Error: Allan variance requires at least 2 files selected for averaging" << std::endl;
             exit(1);
@@ -924,7 +925,8 @@ static void computeAvgSpectrum(const std::string& h5Path,
     // F13: naturalBasenameLess matches the GUI/applyViewState order.
     std::sort(appState.active->sortedFiles.begin(), appState.active->sortedFiles.end(), naturalBasenameLess);
     // F1: no decimation pass (see handleWorkspace) — the average workers
-    // re-read full density via workspaceRead.
+    // re-read via workspaceReadForCalc (trimmed; full density only for an
+    // identity trim).
     for (size_t i = 0; i < appState.active->sortedFiles.size(); i++) {
         try {
             const auto& filePath = appState.active->sortedFiles[i];

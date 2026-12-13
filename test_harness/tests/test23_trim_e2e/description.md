@@ -44,6 +44,33 @@ into `temporary/test23_trim_e2e/run_<tag>/work.h5`).
   suffix is checked twice: two identical untrimmed runs must agree byte for byte
   (determinism self-check — without it a byte-identity assertion could pass or
   fail for the wrong reason), then the trimmed run must match the untrimmed one.
+- **(f) the comparator path follows the trim (round-2 audit)** — `-cmp
+  <sample.h5> <reference.h5> "Comparator spectra" <outdir> [config.json]` on a
+  two-IFG pair (`reference_input/wust_mini.h5` as the sample,
+  `reference_input/2025-04-15_11-52-54_ref1.h5` as the reference, both first
+  proven to load with `-w`; the second candidate
+  `2025-04-16_12-19-18_ceramicLPF.h5` is tried if the first does not). The pair
+  is copied into `temporary/test23_trim_e2e/run_cmp_*/` (`-cmp` does not save in
+  place, but the inputs stay pristine anyway). Three runs: `TRIM_OFF`, the
+  identity trim, and the 50 % trim. The identity-trim CSV must be
+  **byte-identical** to `TRIM_OFF`, and the 50 % trim CSV must **differ** —
+  i.e. the comparator inherits the trimmed calc read instead of a pre-trim
+  spectrum.
+- **(g) the `-w` average spectrum follows the trim (round-2 audit)** — the same
+  `TRIM_OFF` vs 50 % pair on `Average spectrum`: the two CSVs must **differ**.
+  `-cmp`/average always compare **two config runs** (never config vs no config):
+  a config run applies the section defaults (`zeroPadding` etc.), so mixing the
+  two would make the outputs differ for reasons unrelated to trimming.
+
+## Why (f)/(g) exist
+A round-2 audit found consumers of `spectrum.cachedSpectra` that tested
+**presence only** and could therefore serve **pre-trim** spectra after a trim
+edit: `panels/export.cpp` `writeSpectraCsv` now calls `ensureSpectraFresh`,
+`panels/t100.cpp` `acquireSpectrumForT100` now re-checks `isSpectrumDirty`
+before serving a hit, and `session/spectral_pool.cpp` `poolPrepare` now gates
+its panel-cache branch on `lastSpectrumParams` matching the session's current
+params. The identity-trim half of (f) is the "no behaviour change when the trim
+is unchanged" guard for that work.
 
 ## Provenance of the spectra-only fixture
 No precomputed-spectra `.h5` is tracked under `playground/test_data/` or
@@ -62,11 +89,11 @@ uses it automatically instead (the synthesized file is only a fallback).
 
 ## Method
 `temporary/test23_trim_e2e/` receives per-run directories (`run_<tag>/work.h5`,
-`run_<tag>/config.json`, `run_<tag>/run.log`) and output directories
-(`out_<tag>/`) with the exported CSVs. The test writes nothing outside its
-per-test workdir and asserts everything in Python with explicit messages; any
-failed check exits 1 (fail), missing input/binary or a non-zero headless exit
-exits 2 (error).
+`run_<tag>/config.json`, `run_<tag>/run.log`; the comparator runs add
+`run_cmp_*/ref.h5`) and output directories (`out_<tag>/`) with the exported
+CSVs. The test writes nothing outside its per-test workdir and asserts
+everything in Python with explicit messages; any failed check exits 1 (fail),
+missing input/binary or a non-zero headless exit exits 2 (error).
 
 ## Timeout
 timeout: 900
@@ -74,5 +101,7 @@ timeout: 900
 ## Dependencies
 - The built headless binary (`build/linux-release/fts_data_explorer`)
 - `test_harness/reference_input/wust_mini.h5` (git-tracked)
+- `test_harness/reference_input/2025-04-15_11-52-54_ref1.h5` (git-tracked; the
+  `-cmp` reference — `2025-04-16_12-19-18_ceramicLPF.h5` is the fallback)
 - Python packages: `h5py`, `numpy` (fixture synthesis + `.h5` inspection);
   no matplotlib, no converters, no `FTS_CONVERTERS_DIR`

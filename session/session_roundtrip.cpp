@@ -881,8 +881,45 @@ void test7_blankSessionResume() {
 // M3.1: spectral pool — parity (precomputed cm-1 session == cachedSpectra),
 // unit guard (um/THz panel cache re-converted to cm-1, <=1 ULP), fingerprint
 // invalidation, buildPoolMatrix grid alignment, parked-session read.
+
+// Fixture: stamp a seeded PANEL cache entry the way the app's compute/seed
+// paths do (computeAndCacheSpectrum, pollPendingSpectra,
+// seedPanelsFromWorkspace). poolPrepare prefers the panel cache only while this
+// stamp matches the session's CURRENT params, so an unstamped entry is treated
+// as stale. Spectrum::currentSpectrumParams() cannot be used here: it reads the
+// GLOBAL appState.active for the trim / xMethod / prominence slots, and that
+// global has no active tab in this harness — so build the identical 14-slot
+// tuple from the session's own fields, exactly like seedPanelsFromWorkspace
+// (workspace_reader.cpp) and the pool's sessionParams (spectral_pool.cpp).
+void stampPanelParams(AppState& s, int idx, const std::string& memberId) {
+    WorkspaceSession& sess = *s.sessions[idx];
+    double activeParam = 0.0;
+    const auto as = static_cast<ApodizationWindow>(sess.spectrum.apodizationSelector);
+    if (as == ApodizationWindow::Gauss) activeParam = sess.spectrum.apodizationParams.gaussSigma;
+    else if (as == ApodizationWindow::Rectangular) activeParam = sess.spectrum.apodizationParams.rectWidth;
+    else if (as == ApodizationWindow::NortonBeer) activeParam = sess.spectrum.apodizationParams.nortonBeerFwhm;
+    else if (as == ApodizationWindow::DolphChebyshev) activeParam = sess.spectrum.apodizationParams.dolphChebyshevAt;
+    else if (as == ApodizationWindow::Hamming) activeParam = sess.spectrum.apodizationParams.hammingAlpha;
+    else if (as == ApodizationWindow::Kaiser) activeParam = sess.spectrum.apodizationParams.kaiserBeta;
+    sess.spectrum.lastSpectrumParams[memberId] = {
+        static_cast<double>(sess.spectrum.Kpadding),
+        static_cast<double>(sess.spectrum.refLaserTextbox),
+        static_cast<double>(sess.spectrum.apodizationSelector),
+        activeParam,
+        sess.spectrum.apodizationParams.rectAsymMode ? 1.0 : 0.0,
+        static_cast<double>(sess.xCorrectionMethod),
+        static_cast<double>(sess.peakProminenceThreshold),
+        0.0,
+        static_cast<double>(sess.spectrum.apodizationParams.apodMode),
+        static_cast<double>(sess.spectrum.apodizationParams.apodShiftUm),
+        sess.ifgTrim.enabled ? 1.0 : 0.0,
+        static_cast<double>(sess.ifgTrim.center),
+        static_cast<double>(sess.ifgTrim.windowPercent),
+        static_cast<double>(sess.ifgTrim.asymPercent) };
+}
+
 void test8_pool() {
-    std::printf("test8: spectral pool (parity / unit guard / fingerprint / matrix / parked)...\n");
+    std::printf("test8: spectral pool (parity / unit guard / fingerprint K+trim / matrix / parked)...\n");
     using ST = SpectralToolbox::SpectrumXUnit;
 
     // A session whose panel cache holds a cm-1 spectrum ("specA"). The tab
@@ -905,6 +942,9 @@ void test8_pool() {
     sess->spectrum.cachedSpectra["specA"] = yA;
     s.sessions.push_back(std::move(sess));
     s.activeTabKind = ActiveTabKind::Session;         // parked (mirror read)
+    // The panel cache is only preferred while its param stamp is current
+    // (poolPrepare's freshness gate) — stamp it as the app would.
+    stampPanelParams(s, 0, "specA");
 
     const SpectralRef refA{"/tmp/pool_a.h5", "specA"};
 
@@ -956,9 +996,48 @@ void test8_pool() {
         s.sessions[0]->spectrum.Kpadding = 4;        // param change
         SpectralToolbox::ProcessedSpectrum stale;
         CHECK(poolTryCache(s, refA, stale) == false);   // fp mismatch
+        stampPanelParams(s, 0, "specA");             // the panel recomputes at K=4
         poolSpectrum(s, refA, 0);                    // recompute + replace
         CHECK(s.poolCache.size() == 1);
         s.sessions[0]->spectrum.Kpadding = 2;
+        stampPanelParams(s, 0, "specA");             // ... and at K=2 again
+    }
+
+    // Fingerprint invalidation, TRIM only (round-2 trimming audit): the trim
+    // sits in slots 10-13 of the SAME fingerprint, so a trim edit must make the
+    // pool cache miss exactly like the K change above — and it must also stop
+    // poolPrepare from preferring the PANEL cache (presence alone would serve
+    // PRE-TRIM spectra). The fall-through is observable because the panel cache
+    // shadows a real member: the pool re-reads and re-trims that member.
+    {
+        TwoColumnMember member;                      // the member specA shadows
+        member.id = "specA";
+        member.kind = MemberKind::Original;
+        member.x = xCm;
+        member.y = {0.1, 0.2, 0.3, 0.4, 0.5};
+        s.sessions[0]->workspace.spectra.members.push_back(member);
+        s.sessions[0]->datasetInfo.hasPrecomputedSpectra = true;   // X/Y passthrough
+
+        stampPanelParams(s, 0, "specA");             // identity trim: stamp current
+        s.poolCache.clear();
+        checkVecEq(poolSpectrum(s, refA, 0).spectrumY, yA,
+                   "pool Y panel cache (identity trim)");
+
+        // ONLY the trim moves: everything else is untouched.
+        s.sessions[0]->ifgTrim.enabled = true;       // slots 10 + 12 change
+        s.sessions[0]->ifgTrim.windowPercent = 50.0f;
+        SpectralToolbox::ProcessedSpectrum stale;
+        CHECK(poolTryCache(s, refA, stale) == false);   // fp mismatch (trim slots)
+        s.poolCache.clear();
+        SpectralToolbox::ProcessedSpectrum trimmed = poolSpectrum(s, refA, 0);
+        CHECK(trimmed.spectrumY.size() < yA.size());    // member re-read + trimmed
+        checkVecEq(trimmed.spectrumY, {0.1, 0.2, 0.3}, "pool Y trimmed member");
+
+        // Restore the fixture for the sub-tests below.
+        s.sessions[0]->ifgTrim = InterferogramTrim();
+        s.sessions[0]->datasetInfo.hasPrecomputedSpectra = false;
+        s.sessions[0]->workspace.spectra.members.pop_back();
+        stampPanelParams(s, 0, "specA");
     }
 
     // buildPoolMatrix: gridX = first ref's X; rows resampled onto it.
@@ -966,6 +1045,7 @@ void test8_pool() {
         s.poolCache.clear();
         s.sessions[0]->spectrum.cachedFrequencies["specB"] = {1100.0, 1600.0, 2100.0, 2600.0, 3100.0};
         s.sessions[0]->spectrum.cachedSpectra["specB"] = {0.4, 0.6, 0.9, 0.6, 0.4};
+        stampPanelParams(s, 0, "specB");             // panel cache must be current
         std::vector<SpectralRef> refs = {refA, {"/tmp/pool_a.h5", "specB"}};
         std::vector<double> gridX;
         std::vector<std::vector<double>> matrix;
@@ -2541,6 +2621,14 @@ void test19_t100FullResInteractive() {
     ws.spectrum.plot.xUnitSelector = 0;
     ws.spectrum.cachedFrequencies["s1"] = grid;
     ws.spectrum.cachedSpectra["s1"] = spec;
+    // Dirty-check inputs the app maintains alongside the cache: rawDataCache is
+    // parallel to selectedFilenames, and the param stamp must equal the current
+    // params — otherwise acquireSpectrumForT100's freshness gate reads the entry
+    // as stale and falls back to a workspace read (which has no "s1" member).
+    ws.rawDataCache.emplace_back();
+    ws.rawDataCache[0].primaryDetector = std::vector<double>(16, 1.0);
+    ws.spectrum.lastPrimaryPrints["s1"] = fingerprintOf(ws.rawDataCache[0].primaryDetector);
+    ws.spectrum.lastSpectrumParams["s1"] = ws.spectrum.currentSpectrumParams();
     ws.t100.lastKnownSelection = std::vector<std::string>{"s1"};
 
     ws.t100.cachedTransX.clear();

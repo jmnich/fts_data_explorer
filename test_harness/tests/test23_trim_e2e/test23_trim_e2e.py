@@ -16,11 +16,20 @@ PLACE, so every run gets its own FRESH copy of reference_input/wust_mini.h5.
     and without the 50 % trim differ;
 (e) fix-1 guard: a precomputed-SPECTRA workspace is never trimmed, so its
     "Average spectrum" and "Spectra from selected files" CSVs are
-    BYTE-IDENTICAL with and without trimming enabled.
+    BYTE-IDENTICAL with and without trimming enabled;
+(f) round-2 audit: the -cmp COMPARATOR path (a second consumer of the calc
+    read) also follows the trim — the comparator CSVs differ with the 50 % trim
+    and are byte-identical for the identity trim;
+(g) round-2 audit: the -w "Average spectrum" CSV differs with the 50 % trim.
+
+(f)/(g) always compare TWO config runs (TRIM_OFF vs TRIM_50) so both sides
+carry the same config-driven defaults (K, apodization, units) and the TRIM is
+the only difference — a no-config run would differ for unrelated reasons.
 """
 import argparse
 import json
 import math
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -38,6 +47,7 @@ SLUG = "work"                                   # stem of the per-run copy
 OUT_IFG = "Uncorrected interferograms from selected files"
 OUT_SPECTRA = "Spectra from selected files"
 OUT_AVERAGE = "Average spectrum"
+OUT_COMPARE = "Comparator spectra"
 
 # 50 % window, geometric middle, symmetric -> the canonical non-identity trim.
 TRIM_50 = {"spectrum": {"interferogramTrimming": {
@@ -45,6 +55,18 @@ TRIM_50 = {"spectrum": {"interferogramTrimming": {
 # 100 % window with a Max centre: trimIsIdentity() is true -> must not cut.
 TRIM_IDENTITY = {"spectrum": {"interferogramTrimming": {
     "enabled": True, "center": "Max", "windowPercent": 100, "asymPercent": 50}}}
+# Explicit "no trimming" config: the baseline of the pairwise trim checks, so
+# both sides are CONFIG runs (same K/apodization/unit defaults) and the trim is
+# the only difference. Without it the baseline would be a no-config run, whose
+# restored workspace defaults differ for reasons that have nothing to do with
+# trimming.
+TRIM_OFF = {"spectrum": {"interferogramTrimming": {
+    "enabled": False, "center": "Mid", "windowPercent": 100, "asymPercent": 50}}}
+
+# Second workspace for the -cmp pair (both must be IFG workspaces; the first
+# candidate that loads with -w is used).
+COMPARE_REFERENCES = ("2025-04-15_11-52-54_ref1.h5",
+                      "2025-04-16_12-19-18_ceramicLPF.h5")
 
 
 class TestError(Exception):
@@ -214,6 +236,27 @@ class _Context:
         return code
 
 
+def run_compare(binary, sample_h5, reference_h5, out_dir, config_path=None,
+                timeout=900):
+    """Run -cmp. Returns (returncode, combined_log).
+
+    Mirrors _common.headless.run_binary (which drives -w only) — comparator
+    runs are private to this test, so the -cmp spelling lives here.
+    """
+    cmd = [str(binary), "-cmp", str(sample_h5), str(reference_h5), OUT_COMPARE,
+           str(out_dir)]
+    if config_path:
+        cmd.append(str(config_path))
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        log = (r.stdout or "") + (r.stderr or "")
+        return r.returncode, log
+    except subprocess.TimeoutExpired as e:
+        return -1, f"timeout after {timeout}s\n" + (e.stdout or "") + (e.stderr or "")
+    except Exception as e:                        # noqa: BLE001
+        return -2, f"orchestrator error: {e}"
+
+
 def _do_run(ctx, tag, h5, output_type, config=None):
     """One -w run on a FRESH copy of `h5` (the binary saves the workspace)."""
     run_dir = ctx.workdir / f"run_{tag}"
@@ -228,6 +271,52 @@ def _do_run(ctx, tag, h5, output_type, config=None):
     if rc != 0:
         raise TestError(f"headless failed for '{tag}' (rc={rc}): {log.strip()[:500]}")
     return out_dir
+
+
+def _do_compare(ctx, tag, sample_h5, reference_h5, config=None):
+    """One -cmp run on FRESH copies of BOTH workspaces.
+
+    -cmp does not save in place, but the inputs are copied into the test workdir
+    anyway so a future in-place behaviour can never touch reference_input/.
+    """
+    run_dir = ctx.workdir / f"run_{tag}"
+    run_dir.mkdir(parents=True, exist_ok=True)
+    work_sample = run_dir / f"{SLUG}.h5"
+    work_reference = run_dir / "ref.h5"
+    strip_derivatives(sample_h5, work_sample)
+    strip_derivatives(reference_h5, work_reference)
+    cfg = build_config(config, run_dir / "config.json") if config else None
+    out_dir = ctx.workdir / f"out_{tag}"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    rc, log = run_compare(ctx.binary, work_sample, work_reference, out_dir, cfg)
+    (run_dir / "run.log").write_text(log)
+    if rc != 0:
+        raise TestError(f"headless -cmp failed for '{tag}' (rc={rc}): {log.strip()[:500]}")
+    return out_dir
+
+
+def _loads(ctx, h5, tag):
+    """True when the headless binary can compute from `h5` (probe -w run)."""
+    try:
+        _do_run(ctx, tag, h5, OUT_SPECTRA)
+        return True
+    except TestError:
+        return False
+
+
+def _comparator_pair(ctx):
+    """(sample, reference) .h5 pair for the -cmp checks, both proven to load."""
+    sample = ctx.reference_input
+    if not _loads(ctx, sample, "cmp_probe_sample"):
+        raise TestError(f"{sample.name} does not load with -w")
+    for name in COMPARE_REFERENCES:
+        candidate = ctx.root / "reference_input" / name
+        if not candidate.is_file():
+            continue
+        if _loads(ctx, candidate, f"cmp_probe_{candidate.stem}"):
+            return sample, candidate
+    raise TestError("no reference workspace loads with -w: tried "
+                    + ", ".join(COMPARE_REFERENCES))
 
 
 def _run(ctx):
@@ -291,6 +380,7 @@ def _run(ctx):
               f"{csv_e.stat().st_size} bytes)")
 
     _check_spectra_originals_guard(ctx, ref)
+    _check_comparator_and_average(ctx, ref)
 
     failed = [c["name"] for c in ctx.comparisons if c["status"] != "pass"]
     if failed:
@@ -298,6 +388,49 @@ def _run(ctx):
     return ctx.write("pass",
                      f"identity trim byte-identical; 50 % window keeps "
                      f"{count}/{n_rows} samples from #{first}", 0)
+
+
+def _check_comparator_and_average(ctx, ref):
+    """(f)/(g) round-2 audit: the trim reaches -cmp and the -w average.
+
+    Both checks compare TWO CONFIG runs (TRIM_OFF vs TRIM_50 / TRIM_IDENTITY),
+    so the config-driven defaults (K, apodization, units) are identical on both
+    sides and the trim is the only difference.
+    """
+    sample, reference = _comparator_pair(ctx)
+    ctx.artifacts.append(
+        f"comparator pair: {sample.name} vs {reference.name}")
+
+    off = _do_compare(ctx, "cmp_trim_off", sample, reference, TRIM_OFF)
+    ident = _do_compare(ctx, "cmp_trim_identity", sample, reference, TRIM_IDENTITY)
+    on = _do_compare(ctx, "cmp_trim_50", sample, reference, TRIM_50)
+    csv_off = single_csv(off, "comparator_spectra")
+    csv_ident = single_csv(ident, "comparator_spectra")
+    csv_on = single_csv(on, "comparator_spectra")
+    ctx.artifacts.extend([f"cmp_trim_off/{csv_off.name}",
+                          f"cmp_trim_50/{csv_on.name}"])
+
+    checks = [ctx.check(
+        "comparator_identity_trim_unchanged",
+        file_hash(csv_off) == file_hash(csv_ident),
+        "identity trim (enabled + windowPercent=100) reproduces the untrimmed "
+        "comparator CSV byte for byte")]
+    checks.append(ctx.check(
+        "comparator_changes_with_trim",
+        file_hash(csv_off) != file_hash(csv_on),
+        f"the 50 % trim changed the comparator CSV ({csv_off.stat().st_size} vs "
+        f"{csv_on.stat().st_size} bytes) — the comparator inherits the calc read"))
+
+    avg_off = _do_run(ctx, "avg_trim_off", ref, OUT_AVERAGE, TRIM_OFF)
+    avg_on = _do_run(ctx, "avg_trim_50", ref, OUT_AVERAGE, TRIM_50)
+    csv_avg_off = single_csv(avg_off, "average_spectrum")
+    csv_avg_on = single_csv(avg_on, "average_spectrum")
+    checks.append(ctx.check(
+        "average_changes_with_trim",
+        file_hash(csv_avg_off) != file_hash(csv_avg_on),
+        f"the 50 % trim changed the average-spectrum CSV "
+        f"({csv_avg_off.stat().st_size} vs {csv_avg_on.stat().st_size} bytes)"))
+    return all(checks)
 
 
 def _check_spectra_originals_guard(ctx, ref):

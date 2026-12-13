@@ -115,6 +115,46 @@ ParamFingerprint fingerprintOf(const RefSession& r) {
     return fp;
 }
 
+// The Spectrum panel's param fingerprint — the same 14-slot tuple as
+// Spectrum::currentSpectrumParams(), but sourced from the REFERENCED session.
+// (That method reads appState->active for slots 5/6/10-13 — the wrong session
+// for a parked-session read, and no session at all when no tab is active.
+// seedPanelsFromWorkspace stamps sessions with this same session-local form.)
+std::array<double, Spectrum::kParamFingerprintSize> sessionParams(const RefSession& r) {
+    const ApodizationParams& ap = r.sp->apodizationParams;
+    const ApodizationWindow w = static_cast<ApodizationWindow>(r.sp->apodizationSelector);
+    double activeParam = 0.0;
+    if (w == ApodizationWindow::Gauss) activeParam = ap.gaussSigma;
+    else if (w == ApodizationWindow::Rectangular) activeParam = ap.rectWidth;
+    else if (w == ApodizationWindow::NortonBeer) activeParam = ap.nortonBeerFwhm;
+    else if (w == ApodizationWindow::DolphChebyshev) activeParam = ap.dolphChebyshevAt;
+    else if (w == ApodizationWindow::Hamming) activeParam = ap.hammingAlpha;
+    else if (w == ApodizationWindow::Kaiser) activeParam = ap.kaiserBeta;
+    return { static_cast<double>(r.sp->Kpadding),
+             static_cast<double>(r.sp->refLaserTextbox),
+             static_cast<double>(r.sp->apodizationSelector),
+             activeParam,
+             ap.rectAsymMode ? 1.0 : 0.0,
+             static_cast<double>(r.xMethod),
+             static_cast<double>(r.prominence),
+             0.0,
+             static_cast<double>(ap.apodMode),
+             static_cast<double>(ap.apodShiftUm),
+             // Slots 10-13: the trim the panel spectrum was computed with.
+             r.trim.enabled ? 1.0 : 0.0,
+             static_cast<double>(r.trim.center),
+             static_cast<double>(r.trim.windowPercent),
+             static_cast<double>(r.trim.asymPercent) };
+}
+
+// True only when the panel cache of `memberId` carries the session's CURRENT
+// params. A missing stamp (cache written without one) counts as stale: the
+// pool then recomputes from the member instead of trusting it.
+bool panelCacheFresh(const RefSession& r, const std::string& memberId) {
+    const auto it = r.sp->lastSpectrumParams.find(memberId);
+    return it != r.sp->lastSpectrumParams.end() && it->second == sessionParams(r);
+}
+
 // cm-1 canonical → requested unit (identity when already cm-1).
 SpectralToolbox::ProcessedSpectrum convertToUnit(const SpectralToolbox::ProcessedSpectrum& in,
                                                  int xUnit) {
@@ -165,12 +205,19 @@ bool poolPrepare(AppState& s, const SpectralRef& ref, PoolInputs& out) {
     out.hasPrecomputed = r.info->hasPrecomputedSpectra;
     out.fp = fingerprintOf(r);
 
-    // Panel cache preferred when present (fresher than the saved member —
-    // unsaved panel computations). X re-converted to cm-1 here; the worker
-    // never sees a display-unit axis (unit caveat).
+    // Panel cache preferred when present AND still current (fresher than the
+    // saved member — unsaved panel computations). X re-converted to cm-1 here;
+    // the worker never sees a display-unit axis (unit caveat).
+    // Presence alone is not enough: a trim edit REPLACES the panel cache's
+    // stamp (Spectrum::kParamFingerprintSize slots 10-13 carry the trim) but
+    // leaves the entries in place, so a stale-honoring check would serve
+    // PRE-TRIM spectra. Missing or mismatched params fall through to the calc
+    // read below (workspaceReadForCalc — already sliced by r.trim). An identity
+    // trim leaves the stamp equal, so the cache is still preferred.
     auto freqIt = r.sp->cachedFrequencies.find(ref.memberId);
     auto specIt = r.sp->cachedSpectra.find(ref.memberId);
-    if (freqIt != r.sp->cachedFrequencies.end() &&
+    if (panelCacheFresh(r, ref.memberId) &&
+        freqIt != r.sp->cachedFrequencies.end() &&
         specIt != r.sp->cachedSpectra.end() &&
         !freqIt->second.empty() && !specIt->second.empty()) {
         out.fromPanelCache = true;

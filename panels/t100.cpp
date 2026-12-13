@@ -20,6 +20,26 @@
 #include <string>
 #include <chrono>
 
+namespace {
+
+// Raw (FULL resolution, UNTRIMMED) primary detector of `fileId` — the samples
+// isSpectrumDirty fingerprints. rawDataCache is parallel to selectedFilenames
+// (both are appended together by the loaders), so match the member there and
+// index the cache. nullptr when the member was never loaded: the caller then
+// treats the file as dirty.
+const std::vector<double>* rawPrimaryFor(const WorkspaceSession* sess,
+                                         const std::string& fileId) {
+    if (!sess) return nullptr;
+    for (size_t i = 0; i < sess->selectedFilenames.size() &&
+                       i < sess->rawDataCache.size(); ++i) {
+        if (sess->selectedFilenames[i] == fileId)
+            return &sess->rawDataCache[i].primaryDetector;
+    }
+    return nullptr;
+}
+
+}  // namespace
+
 T100Spectrum::T100Spectrum()
     : appState(nullptr),
       refXUnit(0),
@@ -279,11 +299,23 @@ bool T100Spectrum::acquireSpectrumForT100(const std::string& fileId,
                                           std::vector<double>& freq,
                                           std::vector<double>& spec,
                                           int& spectrumXUnit) const {
+    // Raw (untrimmed) primary detector of `fileId` — the data half of
+    // isSpectrumDirty's key (rawDataCache is parallel to selectedFilenames).
+    static const std::vector<double> kNoPrimary;   // absent -> empty -> dirty
+    const std::vector<double>* rawPrimary = rawPrimaryFor(appState->active, fileId);
     auto freqIt = appState->active->spectrum.cachedFrequencies.find(fileId);
     auto specIt = appState->active->spectrum.cachedSpectra.find(fileId);
+    // A cache HIT must also be FRESH: after a trim (or any param) edit the
+    // entry is still present but stale — the fingerprint's slots 10-13 carry
+    // the trim — so serving it would hand PRE-TRIM spectra to the
+    // transmittance chain (spectrum.h:173). Fall through to the synchronous
+    // compute below, which reads through workspaceReadForCalc (already
+    // trimmed). Identity trim: not dirty -> the hit is served as before.
     if (freqIt != appState->active->spectrum.cachedFrequencies.end() &&
         specIt != appState->active->spectrum.cachedSpectra.end() &&
-        !freqIt->second.empty() && !specIt->second.empty()) {
+        !freqIt->second.empty() && !specIt->second.empty() &&
+        !appState->active->spectrum.isSpectrumDirty(
+            fileId, rawPrimary ? *rawPrimary : kNoPrimary)) {
         freq = freqIt->second;
         spec = specIt->second;
         spectrumXUnit = appState->active->spectrum.plot.xUnitSelector;
@@ -339,7 +371,12 @@ bool T100Spectrum::acquireSpectrumForT100(const std::string& fileId,
         // with the sync/async paths in renderSpectrumContents).
         appState->active->spectrum.cachedFrequencies[fileId] = freq;
         appState->active->spectrum.cachedSpectra[fileId] = spec;
-        appState->active->spectrum.lastPrimaryPrints[fileId] = fingerprintOf(raw.primaryDetector);
+        // The stamp must be the UNTRIMMED samples: isSpectrumDirty compares
+        // against rawDataCache, while `raw` above went through
+        // workspaceReadForCalc (trimmed). Identical when the trim is the
+        // identity, so the pre-trim stamp is reproduced bit for bit.
+        appState->active->spectrum.lastPrimaryPrints[fileId] =
+            fingerprintOf(rawPrimary ? *rawPrimary : raw.primaryDetector);
         appState->active->spectrum.lastSpectrumParams[fileId] =
             appState->active->spectrum.currentSpectrumParams();
         return true;

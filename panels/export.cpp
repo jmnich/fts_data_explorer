@@ -418,6 +418,15 @@ void ExportPanel::writeSpectraCsv(const std::string& dir)
     }
     if (checkedFull.empty()) return;
 
+    // STALENESS, not presence: a trim (or any param) edit leaves the cached
+    // entries in place but stale — isSpectrumDirty's fingerprint carries the
+    // trim in slots 10-13 — so a presence-only check would export PRE-TRIM
+    // spectra. ensureSpectraFresh recomputes every dirty file through
+    // computeAndCacheSpectrum (untrimmed read, trim applied at the pipeline
+    // input). An identity trim leaves every stamp equal -> nothing recomputes,
+    // so the CSV stays byte-identical.
+    appState->active->spectrum.ensureSpectraFresh(checkedShort);
+
     // Ensure each checked file's spectrum is cached; track success
     size_t nFiles = checkedFull.size();
     std::vector<bool> fileOk(nFiles, false);
