@@ -113,6 +113,9 @@ void AllanVariance::reset() {
 
     calcState.reset();
     calcBaseSelector = 0;
+    // Cached slice row / range follow the (now empty) surface.
+    sliceCache_.invalidate();
+    sliceDecimate_ = MinMaxDecimateCache();
 }
 
 static std::vector<double> getSliceData(const std::vector<double>& surfaceZ,
@@ -121,6 +124,36 @@ static std::vector<double> getSliceData(const std::vector<double>& surfaceZ,
     for (int j = 0; j < numTaus; ++j)
         slice[j] = surfaceZ[sliceIdx * numTaus + j];
     return slice;
+}
+
+// Cached slice row: the render path rebuilt it (allocation + full copy) on
+// every frame, and the surface is now full resolution. Rebuilt only when the
+// key changes — surface pointer/size, its O(1) content stamp (an in-place
+// refill keeps pointer and size), the row index or the tau count.
+const std::vector<double>& AllanVariance::sliceRow(int sliceIdx, int numTaus) {
+    SliceCache& c = sliceCache_;
+    const long stamp = displayFingerprint(cachedSurfaceAllanVar);
+    const bool reusable = c.src == cachedSurfaceAllanVar.data() &&
+                          c.size == cachedSurfaceAllanVar.size() &&
+                          c.sliceIdx == sliceIdx && c.numTaus == numTaus &&
+                          c.stamp == stamp &&
+                          c.y.size() == static_cast<std::size_t>(numTaus);
+    if (reusable) return c.y;
+    c.src = cachedSurfaceAllanVar.data();
+    c.size = cachedSurfaceAllanVar.size();
+    c.sliceIdx = sliceIdx;
+    c.numTaus = numTaus;
+    c.stamp = stamp;
+    c.range.invalidate();
+    const std::size_t need = (numTaus > 0 && sliceIdx >= 0)
+        ? static_cast<std::size_t>(sliceIdx) * static_cast<std::size_t>(numTaus) +
+              static_cast<std::size_t>(numTaus)
+        : 0;
+    if (need == 0 || need > cachedSurfaceAllanVar.size())
+        c.y.clear();
+    else
+        c.y = getSliceData(cachedSurfaceAllanVar, sliceIdx, numTaus);
+    return c.y;
 }
 
 void AllanVariance::renderAllanContents(bool showTrackingCursor) {
@@ -364,9 +397,10 @@ void AllanVariance::renderAllanContents(bool showTrackingCursor) {
 
     }
 
-    std::vector<double> sliceY = getSliceData(cachedSurfaceAllanVar,
-                                               selectedSliceIndex,
-                                               numSurfaceTaus);
+    // Cached slice row (sliceRow): the per-frame allocation + row copy is gone
+    // and, the vector being stable, its decimation cache keeps hitting.
+    const std::vector<double>& sliceY = sliceRow(selectedSliceIndex,
+                                                 numSurfaceTaus);
 
     if (plot2dHeight > 40.0f) {
         // Plot rect for the stale-warning overlay (2D slice plot).
@@ -453,9 +487,14 @@ void AllanVariance::renderAllanContents(bool showTrackingCursor) {
                 double xMin = std::min(cachedSurfaceTaus.front(), cachedSurfaceTaus.back());
                 double xMax = std::max(cachedSurfaceTaus.front(), cachedSurfaceTaus.back());
 
-                auto mmY = std::minmax_element(sliceY.begin(), sliceY.end());
-                double yMin = *mmY.first;
-                double yMax = *mmY.second;
+                // Cached slice range (sliceCache_.range) — was a full
+                // minmax_element on every autoscale frame. No slice (surface
+                // too small for the row) keeps the neutral 0..1 window.
+                double yMin = 0.0, yMax = 1.0;
+                if (sliceCache_.range.resolve(sliceY)) {
+                    yMin = sliceCache_.range.lo;
+                    yMax = sliceCache_.range.hi;
+                }
 
                 if (xMin < xMax)
                     ImPlot::SetupAxisLimits(ImAxis_X1, xMin, xMax, ImPlotCond_Always);
@@ -476,9 +515,13 @@ void AllanVariance::renderAllanContents(bool showTrackingCursor) {
                 double yMin = savedYMin;
                 double yMax = savedYMax;
                 if (yMin >= yMax) {
-                    auto mmY = std::minmax_element(sliceY.begin(), sliceY.end());
-                    yMin = *mmY.first;
-                    yMax = *mmY.second;
+                    // Cached slice range — this block runs on EVERY frame
+                    // (tick limiting), so the old minmax_element was a
+                    // per-frame full scan of the slice.
+                    if (sliceCache_.range.resolve(sliceY)) {
+                        yMin = sliceCache_.range.lo;
+                        yMax = sliceCache_.range.hi;
+                    }
                 }
                 if (xMin >= xMax) {
                     xMin = std::min(cachedSurfaceTaus.front(), cachedSurfaceTaus.back());

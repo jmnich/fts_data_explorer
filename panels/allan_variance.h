@@ -12,6 +12,7 @@
 #include "apodization.h"
 #include "spectral_toolbox.h"
 #include "minmax_decimation.h"
+#include "range_cache.h"
 
 struct InterferogramData;
 class AppState;
@@ -26,6 +27,30 @@ public:
     // Draw-time max-min decimation cache for the 2D slice curve (display-only;
     // the caches above stay full resolution).
     MinMaxDecimateCache sliceDecimate_;
+    // Cached 2D slice (the tau row of the MxN surface) plus its (min,max).
+    // Rebuilt only when the surface, the row index or the tau count changes,
+    // so per-frame hover work is O(1) instead of a full row copy + two
+    // std::minmax_element scans — and, the vector being stable, the slice's
+    // decimation cache (sliceDecimate_) hits instead of re-decimating.
+    struct SliceCache {
+        const double* src = nullptr;   // surface pointer (key)
+        std::size_t size = 0;          // surface size (key)
+        int sliceIdx = -1;             // row index (key)
+        int numTaus = -1;              // row length (key)
+        long stamp = 0;                // O(1) content stamp of the surface (key)
+        std::vector<double> y;         // the cached row itself
+        RangeCacheEntry range;         // its cached (min, max)
+        /// Drop the cached row (panel reset / surface cleared).
+        void invalidate() {
+            src = nullptr;
+            size = 0;
+            sliceIdx = -1;
+            numTaus = -1;
+            stamp = 0;
+            y.clear();
+            range.invalidate();
+        }
+    } sliceCache_;
     int numSurfaceWavelengths;
     int numSurfaceTaus;
     int fileCount;
@@ -67,6 +92,11 @@ int wavelengthDecimation;
     void reset();
 
     void renderAllanContents(bool showTrackingCursor);
+
+    /// Cached 2D slice row of the MxN Allan surface (see SliceCache): rebuilt
+    /// only when the surface pointer/size/content stamp, the row index or the
+    /// tau count changes. Empty when the row lies outside the surface.
+    const std::vector<double>& sliceRow(int sliceIdx, int numTaus);
 
     void startCalculation();
     bool tickCalculation();

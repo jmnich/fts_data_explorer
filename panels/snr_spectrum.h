@@ -13,6 +13,7 @@
 #include "spectral_plot.h"
 #include "spectral_toolbox.h"
 #include "running_stats.h"
+#include "range_cache.h"
 
 struct InterferogramData;
 class AppState;
@@ -26,6 +27,11 @@ public:
     // Draw-time max-min decimation cache (display-only; the caches above stay
     // full resolution).
     MinMaxDecimateCache decimateCache_;
+    // Cached (min,max) of cachedSnrY for the Y-axis supplier
+    // (RangeCacheEntry, see panels/range_cache.h): the old
+    // std::minmax_element rescanned the whole full-resolution SNR curve on
+    // every setupAxes call — an unchanged frame is O(1) now.
+    RangeCacheEntry yRange_;
     int fileCount;
     bool snrAvailable;
 

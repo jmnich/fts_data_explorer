@@ -109,6 +109,11 @@ nlohmann::json makeApodizationJson(int sel, const ApodizationParams& p) {
     j["dolphChebyshevAtDb"] = p.dolphChebyshevAt;
     j["hammingAlpha"] = p.hammingAlpha;
     j["kaiserBeta"] = p.kaiserBeta;
+    // Window placement: "Auto" (stitched at the detected peak) or "Manual"
+    // (X-axis centre + shiftUm). Absent in workspaces written by older builds —
+    // those load as Auto/0 (see effectiveApodizationJson).
+    j["mode"] = (p.apodMode == APOD_MODE_MANUAL) ? "Manual" : "Auto";
+    j["shiftUm"] = p.apodShiftUm;
     return j;
 }
 
@@ -325,6 +330,18 @@ void applyApodizationFromJson(const nlohmann::json& a, Spectrum& spec) {
     num("kaiserBeta", spec.apodizationParams.kaiserBeta);
     auto b = a.find("rectAsymMode");
     if (b != a.end() && b->is_boolean()) spec.apodizationParams.rectAsymMode = b->get<bool>();
+    // Window placement keys. Workspaces written before the Manual mode carry no
+    // "mode"/"shiftUm" — those must restore as Auto/0 instead of inheriting
+    // whatever the (fresh) session happens to hold.
+    spec.apodizationParams.apodMode = APOD_MODE_AUTO;
+    spec.apodizationParams.apodShiftUm = 0.0f;
+    auto m = a.find("mode");
+    if (m != a.end() && m->is_string())
+        spec.apodizationParams.apodMode =
+            (m->get<std::string>() == "Manual") ? APOD_MODE_MANUAL : APOD_MODE_AUTO;
+    auto sh = a.find("shiftUm");
+    if (sh != a.end() && sh->is_number())
+        spec.apodizationParams.apodShiftUm = sh->get<float>();
 }
 
 // Read a subsection of the saved view-state with a fallback (defensive against
@@ -500,7 +517,7 @@ void applyPanelViewState(WorkspaceSession& ws, const nlohmann::json& vs) {
             ws.last_x_max = hi;
             ws.pendingIfgXRestore = true;
             ws.ifgRestoreAxisBase = ws.xAxisBase;
-            ws.ifgRestoreMaxAtZero = ws.maxAtZero;
+            ws.ifgRestoreZeroAt = ws.zeroAt;
             // The legacy "interferogramView.enableDownsampling" key (written by
             // older builds) is deliberately ignored: display decimation is now
             // always on and draw-time, so a saved window has no decimation
@@ -544,6 +561,17 @@ nlohmann::json effectiveApodizationJson(const nlohmann::json& a) {
     else if (win == "hamming")         pick("hammingAlpha");
     else if (win == "kaiser")          pick("kaiserBeta");
     // triangular / blackman_harris / hann / happ_genzel: parameter-free
+    //
+    // Window PLACEMENT applies to every window function, so it is compared
+    // unconditionally. Missing keys normalize to the Auto/0 default: configs
+    // written before the Manual mode existed stay equal to a freshly emitted
+    // Auto config (they would otherwise look stale forever).
+    auto modeIt = a.find("mode");
+    out["mode"] = (modeIt != a.end() && modeIt->is_string())
+                    ? modeIt->get<std::string>() : std::string("Auto");
+    auto shiftIt = a.find("shiftUm");
+    out["shiftUm"] = (shiftIt != a.end() && shiftIt->is_number())
+                        ? shiftIt->get<double>() : 0.0;
     return out;
 }
 
@@ -575,7 +603,7 @@ bool persistedSpectrumParams(const Workspace& ws, Spectrum& out,
 nlohmann::json viewStateJson(const WorkspaceSession& ws) {
     nlohmann::json j;
     j["plotDefaults"] = {
-        {"maxAtZero", ws.maxAtZero},
+        {"zeroAt", ws.zeroAt},
         {"xAxisBase", ws.xAxisBase},
         {"xCorrectionMethod", ws.xCorrectionMethod},
         {"peakProminence", ws.peakProminenceThreshold}
@@ -687,7 +715,20 @@ void applyViewState(WorkspaceSession& sess) {
     if (vsIt == apps->end() || !vsIt->is_object()) return;
     const nlohmann::json& vs = *vsIt;
 
-    sess.maxAtZero = viewBool(vs, "plotDefaults", "maxAtZero", sess.maxAtZero);
+    // "Zero at" anchor (int: 0 = Start, 1 = Mid, 2 = Max). Legacy workspaces
+    // carry the removed boolean plotDefaults.maxAtZero — true migrates to Max,
+    // false to Start; neither key present defaults to Start.
+    {
+        const int savedZeroAt = viewInt(vs, "plotDefaults", "zeroAt", -1);
+        if (savedZeroAt >= WorkspaceSession::kZeroAtStart &&
+            savedZeroAt <= WorkspaceSession::kZeroAtMax) {
+            sess.zeroAt = savedZeroAt;
+        } else {
+            sess.zeroAt = viewBool(vs, "plotDefaults", "maxAtZero", false)
+                              ? WorkspaceSession::kZeroAtMax
+                              : WorkspaceSession::kZeroAtStart;
+        }
+    }
     sess.xAxisBase = viewInt(vs, "plotDefaults", "xAxisBase", sess.xAxisBase);
     sess.touchIfgView();   // axis conventions changed — drop cached plot X
     sess.xCorrectionMethod = viewInt(vs, "plotDefaults", "xCorrectionMethod", sess.xCorrectionMethod);
@@ -1147,7 +1188,9 @@ void seedPanelsFromWorkspace(WorkspaceSession& sess) {
             sess.spectrum.apodizationParams.rectAsymMode ? 1.0 : 0.0,
             static_cast<double>(sess.xCorrectionMethod),
             static_cast<double>(sess.peakProminenceThreshold),
-            0.0 };
+            0.0,
+            static_cast<double>(sess.spectrum.apodizationParams.apodMode),
+            static_cast<double>(sess.spectrum.apodizationParams.apodShiftUm) };
     }
     // Without this the render path would convert the already-converted seed
     // arrays in place on the next unit switch (spectrum.cpp:490-518).

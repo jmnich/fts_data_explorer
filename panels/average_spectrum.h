@@ -12,6 +12,7 @@
 #include "apodization.h"
 #include "spectral_plot.h"
 #include "spectral_toolbox.h"
+#include "range_cache.h"
 
 struct InterferogramData;
 
@@ -28,6 +29,17 @@ public:
     // only ever touches the display buffer.
     std::vector<double> displayBuf_;
     MinMaxDecimateCache decimateCache_;
+    // Rebuild key of displayBuf_ (see DisplayBufferKey in panels/range_cache.h)
+    // — the dB/normalize buffer is rebuilt only when the average or a display
+    // selector changes, so hover/pan frames cost O(1) instead of a full
+    // normalize pass, and the decimation stamp stays stable.
+    DisplayBufferKey displayKey_;
+    // Cached ranges (RangeCacheEntry): the raw full-resolution max (normalize
+    // factor used by the tracking-cursor transform, replaces the per-call
+    // max_element) and the display-space (min,max) the Y-axis supplier needs
+    // (replaces the per-setupAxes full scan).
+    RangeCacheEntry fullRange_;
+    RangeCacheEntry displayRange_;
     int averageCount;           // N in "Average of N"
     bool averageAvailable;      // true after "Calculate average" completes successfully
 

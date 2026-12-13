@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <future>
 #include <map>
 #include <string>
@@ -225,6 +226,26 @@ inline int windowFromName(const std::string& name) {
     return -1;
 }
 
+// Apodization window PLACEMENT (independent of the window itself):
+// 0 = auto = window centered on the interferogram peak (unchanged behavior),
+// 1 = manual = window centered on the literal X-axis midpoint + shiftUm of OPD,
+// no peak detection. Same vocabulary as the headless apodizationMode key and
+// the workspace.json "mode" key.
+inline const char* apodModeName(int mode) {
+    return mode == 0 ? "Auto" : "Manual";
+}
+
+// -1 = unknown (the recipe rejects; headless warns and uses Auto). Exact
+// "Auto"/"Manual" like the headless apodizationMode key — no case folding.
+inline int apodModeFromName(const std::string& name) {
+    if (name == "Auto")   return 0;
+    if (name == "Manual") return 1;
+    return -1;
+}
+
+// Sane bound for the manual shift [um] — matches the headless clamp.
+constexpr double APOD_SHIFT_UM_LIMIT = 1.0e6;
+
 // Band string validity with parseEnergyWavenumber semantics (spectral_toolbox):
 // trimmed, "max"/"MAX"/"Max", or a parseable number (prefix semantics).
 inline bool validBandString(const std::string& raw) {
@@ -353,6 +374,32 @@ inline Recipe recipeFromJson(const nlohmann::json& j, std::string& err) {
                 default: break;   // parameter-free windows
             }
             if (!ok) { err = "spectrum.apodization: parameter out of range"; return r; }
+            // Window placement — window-independent, so it is read outside the
+            // switch above. "mode": Auto (peak-centered) | Manual (X-axis
+            // midpoint + shiftUm). Unknown modes are an error, never a silent
+            // fallback (a typo would silently change the computation).
+            const nlohmann::json* mode = av("mode");
+            if (mode) {
+                const int parsed = mode->is_string()
+                                       ? apodModeFromName(mode->get<std::string>())
+                                       : -1;
+                if (parsed < 0) {
+                    err = "spectrum.apodization.mode: \"Auto\" or \"Manual\"";
+                    if (mode->is_string())
+                        err += " (got \"" + mode->get<std::string>() + "\")";
+                    return r;
+                }
+                r.apodParams.apodMode = parsed;
+            }
+            const nlohmann::json* shift = av("shiftUm");
+            if (shift) {
+                if (!shift->is_number() ||
+                    std::abs(shift->get<double>()) > APOD_SHIFT_UM_LIMIT) {
+                    err = "spectrum.apodization.shiftUm: number in -1000000..1000000 [um]";
+                    return r;
+                }
+                r.apodParams.apodShiftUm = static_cast<float>(shift->get<double>());
+            }
         }
         const nlohmann::json* xcm = sv("xCorrectionMethod");
         if (xcm) {
@@ -458,6 +505,10 @@ inline nlohmann::json recipeToJson(const Recipe& r) {
     spec["zeroPadK"] = r.zeroPadK;
     nlohmann::json apod;
     apod["window"] = windowName(r.apodWindow);
+    // Placement keys ride every recipe (window-independent), like the other
+    // always-emitted keys.
+    apod["mode"] = apodModeName(r.apodParams.apodMode);
+    apod["shiftUm"] = r.apodParams.apodShiftUm;
     switch (r.apodWindow) {
         case 0: apod["rectWidth"] = r.apodParams.rectWidth;
                 apod["rectAsymMode"] = r.apodParams.rectAsymMode; break;
@@ -590,6 +641,17 @@ inline Recipe recipeFromWorkspace(const Workspace& ws, bool overrideRefLaser,
                         case 9: num("kaiserBeta", r.apodParams.kaiserBeta); break;
                         default: break;
                     }
+                    // Placement keys are window-independent: capture them
+                    // regardless of the window that was read.
+                    auto modeIt = apodIt->find("mode");
+                    if (modeIt != apodIt->end() && modeIt->is_string()) {
+                        const int m = apodModeFromName(modeIt->get<std::string>());
+                        if (m >= 0) r.apodParams.apodMode = m;
+                    }
+                    auto shiftIt = apodIt->find("shiftUm");
+                    if (shiftIt != apodIt->end() && shiftIt->is_number() &&
+                        std::abs(shiftIt->get<double>()) <= APOD_SHIFT_UM_LIMIT)
+                        r.apodParams.apodShiftUm = static_cast<float>(shiftIt->get<double>());
                 }
             }
         }

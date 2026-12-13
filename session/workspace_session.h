@@ -37,6 +37,19 @@ enum class PanelKind : int { None = 0, Average, Snr, T100, Allan };
 // only.
 class WorkspaceSession : public SessionBase {
 public:
+    // Interferogram "Zero at" anchor — where the X axis puts 0 (see `zeroAt`).
+    //   kZeroAtStart: 0 at the start of the X axis (historical maxAtZero=false).
+    //   kZeroAtMid:   0 at the GEOMETRIC MIDDLE of the X axis — the very same
+    //                 reference point the Manual apodization window centre
+    //                 uses: sample index (n-1)/2, or (front+back)/2 of the OPD
+    //                 axis in OPD mode.
+    //   kZeroAtMax:   0 at the signal maximum (historical maxAtZero=true).
+    // Persisted as plotDefaults.zeroAt (legacy workspaces: plotDefaults.maxAtZero
+    // bool, true -> kZeroAtMax, false -> kZeroAtStart).
+    static constexpr int kZeroAtStart = 0;
+    static constexpr int kZeroAtMid   = 1;
+    static constexpr int kZeroAtMax   = 2;
+
     std::string key;            // STABLE identity: workspace path, or "multi-workspace .h5#sourceId" for embedded sources.
     std::string path;           // filesystem .h5 path; empty for embedded tabs.
 
@@ -71,7 +84,11 @@ public:
     bool multiSelectMode = false;
     bool shiftSelectMode = false;
     size_t lastSelectedIndex = 0;
-    bool maxAtZero = false;
+    // Interferogram X-axis zero placement (kZeroAtStart / kZeroAtMid /
+    // kZeroAtMax — see the constants above). Replaces the removed boolean
+    // `maxAtZero`. Flipped to kZeroAtMid ONCE when the user switches the
+    // Spectrum panel's apodization Window align to Manual (see panels/spectrum.cpp).
+    int zeroAt = kZeroAtStart;
     std::vector<std::string> sortedFiles;
     // csvFilesVersion sortedFiles was last sorted under (frame-loop cache key;
     // -1 forces the first sort). Kept in lockstep through park/resume since
@@ -115,7 +132,7 @@ public:
     // time drops the latch: a sample-index window is meaningless in OPD mode
     // (and vice versa).
     int  ifgRestoreAxisBase = 0;
-    bool ifgRestoreMaxAtZero = false;
+    int  ifgRestoreZeroAt = kZeroAtStart;
     float last_ref_y_min = 0.0f, last_ref_y_max = 0.0f;
     float last_prim_y_min = 0.0f, last_prim_y_max = 0.0f;
     bool leftArrowPressedLastFrame = false;
@@ -145,7 +162,7 @@ public:
     std::map<std::string, std::vector<size_t>> peakPositionsCache;
 
     // ── interferogram plot-input caches (per-frame X recompute elimination) ──
-    // Revision bumped by touchIfgView() at every xAxisBase / maxAtZero /
+    // Revision bumped by touchIfgView() at every xAxisBase / zeroAt /
     // selection mutator (interferogram_view buttons, Ctrl+A, view-state
     // restore, selection reloads). A missed bump shows as a silently wrong X
     // axis that survives zoom/pan, so the per-frame key check in
@@ -163,14 +180,14 @@ public:
         // Key — compare every field before reusing refX/primX.
         std::uint64_t rev = 0;
         int axisBase = -1;
-        bool maxAtZero = false;
+        int zeroAt = -1;
         float laserWavelength = 0.0f;
         int correctionMethod = -1;
         float prominence = 0.0f;
         size_t refEnd = 0;              // per-frame plot window end (file 0)
         size_t refSize = 0, primSize = 0;       // loadedData[i] sizes
         size_t rawRefSize = 0, rawPrimSize = 0; // rawDataCache[i] sizes
-        size_t peakIdx = 0;             // full-res peak (maxAtZero only)
+        size_t peakIdx = 0;             // full-res peak (kZeroAtMax only)
         bool   hasHilb = false;         // hilbertXCache entry present/non-empty
         size_t hilbSize = 0;            // ... and its size (clear/refill guard)
         // Value — plotted X arrays (display units), ref/prim variants sized
@@ -186,12 +203,34 @@ public:
     };
     std::map<std::string, IfgPlotXEntry> ifgPlotXCache;
 
-    // Draw-time decimation cache for the apodization-window overlay line (one
-    // overlay at a time — file 0, primary plot), plus the index ramp the
-    // sample-num X variant needs (cached so the overlay does not re-allocate a
-    // full-length ramp every frame).
-    MinMaxDecimateCache ifgApodDecimate;
-    std::vector<double> ifgApodIndexX;
+    // Apodization-window overlay (one overlay at a time — file 0, primary
+    // plot). The window array, its data-scaled amplitude and the overlay X
+    // ramp are all O(n) to build and only change when the apodization settings
+    // (window + parameters + placement, INCLUDING the live shift-drag value),
+    // the "Zero at" anchor, the X-axis mode or the underlying data change — so
+    // they are cached here and rebuilt on a key miss instead of every frame.
+    // The entry also owns the overlay's decimation cache: with a stable
+    // window vector that cache hits between key changes too.
+    struct IfgApodOverlayEntry {
+        // ── key ────────────────────────────────────────────────────────────
+        const double* src = nullptr;      // loadedData[0].primaryDetector
+        size_t srcSize = 0;
+        long srcStamp = 0;                // O(1) content stamp (in-place refill)
+        ApodizationWindow window = ApodizationWindow::Rectangular;
+        ApodizationParams params;         // full param set (shape + placement)
+        int zeroAt = -1;                  // "Zero at" anchor
+        int axisBase = -1;                // X-axis mode (sample num / OPD)
+        double zeroOffset = 0.0;          // plotted-X offset (O(1) per frame)
+        bool hasHilb = false;             // OPD overlay source present
+        const double* hilbSrc = nullptr;  // ... the corrected axis it uses
+        size_t hilbSize = 0;
+        float refLaserUm = 0.0f;          // sample-mode um-per-sample source
+        // ── value ──────────────────────────────────────────────────────────
+        std::vector<double> windowY;      // window * data max (drawn Y)
+        std::vector<double> overlayX;     // drawn X of the window samples
+        MinMaxDecimateCache decimate;     // draw-time decimation of the line
+    };
+    IfgApodOverlayEntry ifgApodOverlay;
 
     // Full-res peak index per fileId (replaces the per-frame max_element).
     struct PeakIdxEntry {

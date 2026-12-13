@@ -1200,7 +1200,9 @@ static void renderSpectrumViewPanel() {
                             appState.active->spectrum.apodizationParams.rectAsymMode ? 1.0 : 0.0,
                             static_cast<double>(appState.active->xCorrectionMethod),
                             static_cast<double>(appState.active->peakProminenceThreshold),
-                            0.0
+                            0.0,
+                            static_cast<double>(appState.active->spectrum.apodizationParams.apodMode),
+                            static_cast<double>(appState.active->spectrum.apodizationParams.apodShiftUm)
                         };
                     }
                 }
@@ -1625,9 +1627,14 @@ void AppLoop::handleInput() {
                 }
             }
             
-            // 'Ctrl+A' - Toggle max at zero (only on initial press)
+            // 'Ctrl+A' - Cycle the IFG "Zero at" anchor Start -> Mid -> Max ->
+            // Start (only on initial press). Zero at = where the X axis puts 0.
             if (aKeyPressed && !appState.aKeyPressedLastFrame) {
-                appState.active->maxAtZero = !appState.active->maxAtZero;
+                const int z = appState.active->zeroAt;
+                appState.active->zeroAt =
+                    (z == WorkspaceSession::kZeroAtStart) ? WorkspaceSession::kZeroAtMid :
+                    (z == WorkspaceSession::kZeroAtMid)   ? WorkspaceSession::kZeroAtMax :
+                                                            WorkspaceSession::kZeroAtStart;
                 appState.active->touchIfgView();
                 appState.active->shouldAutoscale = true;
             }

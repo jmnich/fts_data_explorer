@@ -404,6 +404,8 @@ const char* paramLabel(const std::string& key) {
     if (key == "dolphChebyshevAtDb") return "Dolph-Chebyshev attenuation";
     if (key == "hammingAlpha")       return "Hamming alpha";
     if (key == "kaiserBeta")         return "Kaiser beta";
+    if (key == "mode")               return "apodization placement mode";
+    if (key == "shiftUm")            return "apodization window shift";
     if (key == "zeroPadK")           return "zero-padding K";
     if (key == "refLaserUm")         return "reference laser";
     if (key == "xCorrectionMethod")  return "x-correction method";
@@ -2244,6 +2246,7 @@ void EnvironmentSession::rebuildGatheredCurves() {
     gatheredValid_ = true;
     // A2 buffers/difference cache are keyed to the gather — drop them.
     gatheredDbValid_ = false;
+    gatheredYRangeValid_ = false;   // cached curves changed → re-resolve ranges
     gatheredDecimate_.clear();
     diffCacheValid_ = false;
     diffDecimate_ = MinMaxDecimateCache();
@@ -2361,16 +2364,36 @@ void EnvironmentSession::renderPlot(const std::vector<ComparatorCurve>& curves,
         return have;
     };
     f.yDataRange = [this, &curves, dBNormalize, dBRefMax](double& y0, double& y1) -> bool {
+        const int ys = plot.yScaleSelector;
+        // Cached per-curve display-space range (gatheredYRange_): the loop
+        // below used to transform + compare every point of every gathered
+        // curve on each supplier call (i.e. every hover frame) — now O(1) per
+        // curve until the gather or a dB parameter changes.
+        if (!gatheredYRangeValid_ || gatheredYRangeScale_ != ys ||
+            gatheredYRangeNormalize_ != dBNormalize ||
+            gatheredYRangeRefMax_ != dBRefMax ||
+            gatheredYRange_.size() != curves.size()) {
+            gatheredYRange_.assign(curves.size(), RangeCacheEntry());
+            gatheredYRangeValid_ = true;
+            gatheredYRangeScale_ = ys;
+            gatheredYRangeNormalize_ = dBNormalize;
+            gatheredYRangeRefMax_ = dBRefMax;
+        }
+        const long bits = static_cast<long>(ys) * 2 + (dBNormalize ? 1 : 0);
         bool have = false;
-        for (const auto& c : curves) {
-            if (c.y.empty()) continue;
-            for (double v : c.y) {
-                if (plot.yScaleSelector == kYScaleDb)
-                    v = dBNormalize
-                        ? 10.0 * std::log10(std::max(v / dBRefMax, 1e-300))
-                        : 10.0 * std::log10(std::max(v, 1e-300));
-                if (!have) { y0 = y1 = v; have = true; }
-                else { y0 = std::min(y0, v); y1 = std::max(y1, v); }
+        for (size_t k = 0; k < curves.size(); ++k) {
+            if (!gatheredYRange_[k].resolve(
+                    curves[k].y, bits, [ys, dBNormalize, dBRefMax](double v) {
+                        if (ys != kYScaleDb) return v;
+                        return dBNormalize
+                            ? 10.0 * std::log10(std::max(v / dBRefMax, 1e-300))
+                            : 10.0 * std::log10(std::max(v, 1e-300));
+                    }))
+                continue;
+            if (!have) { y0 = gatheredYRange_[k].lo; y1 = gatheredYRange_[k].hi; have = true; }
+            else {
+                y0 = std::min(y0, gatheredYRange_[k].lo);
+                y1 = std::max(y1, gatheredYRange_[k].hi);
             }
         }
         return have;

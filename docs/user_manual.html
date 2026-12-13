@@ -736,7 +736,7 @@ Comment and tag edits are only saved together with the workspace!
 <p>
 The view stacks two plots with a shared X axis: the reference detector on top (when the
 dataset has one) and the primary detector below. The X axis shows the sample number or the
-optical path difference (<code>OPD [µm]</code>), and Y shows detector voltage. All records selected in the Files panel are overlaid for easy comparison. The apodization window selected in the Spectrum panel is drawn as a cyan overlay on the primary plot.
+optical path difference (<code>OPD [µm]</code>), and Y shows detector voltage. All records selected in the Files panel are overlaid for easy comparison. The apodization window selected in the Spectrum panel is drawn as a cyan overlay on the primary plot, at the centre given by its Auto/Manual placement (peak or X-axis midpoint plus shift).
 </p>
 
 <h3>10.1 Interacting with the plots</h3>
@@ -762,7 +762,7 @@ Decimation is <b>display only</b>. The loaded data, every cached curve, all comp
 <table>
 <tr><th>Control</th><th>Values</th><th>Meaning</th></tr>
 <tr><td><code>X axis base</code></td><td><code>sample</code> / <code>OPD</code></td><td>Display the X axis as sample index or optical path difference. For datasets with a corrected axis, <code>sample</code> is disabled.</td></tr>
-<tr><td><code>Max at zero</code></td><td><code>off</code> / <code>on</code></td><td>Shift X so that the centre burst lies at zero. Useful when comparing measurements with different burst positions.</td></tr>
+<tr><td><code>Zero at</code></td><td><code>Start</code> / <code>Mid</code> / <code>Max</code></td><td>Where the X axis puts zero. <code>Start</code> (default) leaves 0 at the start of the axis. <code>Mid</code> puts 0 at the geometric middle of the X axis - sample index <code>(n-1)/2</code>, or the midpoint of the OPD axis in <code>OPD</code> mode - which is the same reference point the <code>Manual</code> apodization window alignment centres on. <code>Max</code> shifts X so that the centre burst lies at zero; useful when comparing measurements with different burst positions. Switching the Spectrum panel's <code>Window align</code> to <code>Manual</code> flips this control to <code>Mid</code> automatically, once.</td></tr>
 <tr><td><code>Auto-fit Y</code></td><td><code>off</code> / <code>on</code></td><td><code>off</code> fits Y to all data, <code>on</code> fits Y to the visible X range. Default: on.</td></tr>
 <tr><td><code>Cursor</code></td><td><code>on</code> / <code>off</code></td><td>Tracking cursor: a vertical line with a readout box while the mouse hovers the plot.</td></tr>
 <tr><td><code>X correction</code></td><td><code>Hilbert</code> / <code>Peaks</code></td><td>How the OPD axis is computed from the reference detector. Shown only for uncorrected datasets that have a reference channel.</td></tr>
@@ -772,7 +772,10 @@ Decimation is <b>display only</b>. The loaded data, every cached curve, all comp
 
 <p>
 Some of these controls have corresponding keyboard shortcuts: <kbd>Ctrl</kbd>+<kbd>Y</kbd> (auto-fit Y)
-and <kbd>Ctrl</kbd>+<kbd>A</kbd> (max at zero).
+and <kbd>Ctrl</kbd>+<kbd>A</kbd> (cycle <code>Zero at</code>: <code>Start</code> → <code>Mid</code> → <code>Max</code> → <code>Start</code>).
+All three anchors move the plot, the autoscale window, the peak markers and the cyan
+apodization-window overlay together, so the window is always drawn exactly where it is
+applied.
 </p>
 </section>
 <section class="page" id="spectrum" data-chapter="Chapter 2 - Single-dataset processing">
@@ -801,6 +804,8 @@ The Spectrum panel computes spectra from individual interferograms. The Spectrum
 <tr><td><code>Ref laser [µm]</code></td><td>Wavelength of the reference laser used for the OPD axis. Default 1.550&nbsp;µm. Disabled for datasets that already have a corrected axis.</td></tr>
 <tr><td><code>Zero-pad K</code></td><td>Zero-padding factor; the transform has N×(K+1) bins and the plotted spectrum keeps the positive-frequency half, N×(K+1)/2 points. <code>0</code> disables padding. Default: 2. Disabled for precomputed spectra.</td></tr>
 <tr><td><code>Apodization</code></td><td>Window applied before the FFT. Ten windows are available; the window-specific parameter appears below the selector.</td></tr>
+<tr><td><code>Auto</code> / <code>Manual</code></td><td>Window placement, shown next to the window selector. <code>Auto</code> (default) centres the window on the interferogram's detected peak. <code>Manual</code> centres it on the literal middle of the X axis, with no peak detection. Switching to <code>Manual</code> also flips the Interferogram panel's <code>Zero at</code> anchor to <code>Mid</code> (once), so the X axis zero sits on the same midpoint the window is placed at.</td></tr>
+<tr><td><code>Shift [µm]</code></td><td>Manual placement only, hidden in <code>Auto</code>. Absolute OPD offset of the window centre from the middle of the X axis: <code>0</code> keeps it dead centre, negative values move it towards the start of the record, positive values towards the end. Slider (roughly ± half the OPD span of the loaded record) plus a text field for exact values.</td></tr>
 <tr><td><code>Cursor</code></td><td>Tracking cursor with a combined cm⁻¹ / µm / THz readout.</td></tr>
 <tr><td><code>Y scale</code></td><td><code>lin</code>, <code>log</code>, or <code>dB</code>.</td></tr>
 <tr><td><code>X unit</code></td><td><code>cm-1</code>, <code>µm</code>, or <code>THz</code>. Changing the unit does not recompute the spectrum.</td></tr>
@@ -824,10 +829,37 @@ Available apodization windows and their parameters:
 <tr><td><code>Kaiser</code></td><td>Beta 0.5–12.0</td></tr>
 </table>
 
+<p>
+<strong>Window placement.</strong> The <code>Auto</code> / <code>Manual</code> toggle pair next to
+the window selector decides where the window sits on the interferogram; it applies to every
+window and every other window parameter stays unchanged:
+</p>
+<table>
+<tr><th>Placement</th><th>Window centre</th></tr>
+<tr><td><code>Auto</code></td><td>Centred on the detected peak of the interferogram. This is the default and the historical behaviour - the one to use when the interferogram is symmetric around its maximum.</td></tr>
+<tr><td><code>Manual</code></td><td>Centred on the literal middle of the X axis, sample index <code>(n-1)/2</code>, plus the <code>Shift [µm]</code> offset. No peak detection runs, so an asymmetric, clipped or drifted interferogram cannot pull the window away from where you want it.</td></tr>
+</table>
+<p>
+In <code>Manual</code> mode the <code>Shift [µm]</code> slider and text field appear below the window
+parameter; <code>0</code> keeps the window dead centre and the slider spans roughly ± half the OPD
+span of the loaded record. The offset is an absolute OPD distance, so the same shift means the
+same physical position in every file of a dataset - which is what makes the placement reproducible
+across files, recipes and headless runs. The cyan apodization overlay in the Interferogram panel
+follows the placement, so the effect is visible before recomputation.
+</p>
+<p>
+Switching the placement to <code>Manual</code> also sets the Interferogram panel's
+<code>Zero at</code> selector to <code>Mid</code>, once, on that click: the X axis zero then sits on
+the same geometric midpoint the window is centred on, so the window appears symmetrically around
+zero. It is a one-shot convenience - restoring a saved workspace does not touch the saved
+<code>Zero at</code> value, and leaving <code>Manual</code> engaged does not keep resetting it.
+</p>
+
 <h3>11.2 Recomputation</h3>
 <p>
 Spectra are recomputed automatically when a relevant setting changes (reference laser,
-zero-padding, apodization, X-correction method, or the data itself). The first computation
+zero-padding, apodization - window, its parameter, and its Auto/Manual placement with the
+shift -, X-correction method, or the data itself). The first computation
 for a file waits for the result. Later ones run in the background while the previous curve
 stays visible. Changing the X unit or the Y scale only redraws the existing curve. Recomputation 
 of individual spectra should work in real-time when presented with reasonably-sized datasets.
@@ -1117,8 +1149,9 @@ any number of embedded datasets. Existing derived results are replaced with the 
 
 <h3>19.1 Recipes</h3>
 <p>
-A recipe holds the spectrum processing settings (zero-padding, apodization window and its
-parameter, X-correction method and peak prominence), optional overrides for the reference
+A recipe holds the spectrum processing settings (zero-padding, apodization window, its
+parameter and its Auto/Manual placement with the shift, X-correction method and peak
+prominence), optional overrides for the reference
 laser wavelength and detector sensitivity, the list of artifacts to produce
 (spectra, average, SNR, 100% T, Allan), energy ratios, and the Allan
 decimation and wavelength range. Six standard recipes are built in:
@@ -1316,7 +1349,7 @@ data - exports always use full resolution.
 <tr><td>Shift+drag</td><td>Select an X range to zoom to.</td></tr>
 <tr><td><kbd>Ctrl</kbd>+<kbd>Q</kbd></td><td>Toggle the tracking cursor.</td></tr>
 <tr><td><kbd>Ctrl</kbd>+<kbd>Y</kbd></td><td>Toggle <code>Auto-fit Y</code> in the Interferogram View.</td></tr>
-<tr><td><kbd>Ctrl</kbd>+<kbd>A</kbd></td><td>Toggle <code>Max at zero</code> in the Interferogram View.</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>A</kbd></td><td>Cycle <code>Zero at</code> in the Interferogram View: <code>Start</code> → <code>Mid</code> → <code>Max</code> → <code>Start</code>.</td></tr>
 <tr><td><kbd>Ctrl</kbd>+<kbd>S</kbd></td><td>Save all changes.</td></tr>
 <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd></td><td>Save As for the active workspace.</td></tr>
 <tr><td><kbd>Ctrl</kbd>+<kbd>H</kbd></td><td>Return to the Welcome screen (closes tabs and prompts to save).</td></tr>
@@ -1625,6 +1658,8 @@ t100/&lt;id&gt;/                                   <span class="c">(member group
 <tr><td><code>dolphChebyshevAtDb</code></td><td>fp64</td><td>60.0</td><td>Attenuation [dB] (50–160)</td></tr>
 <tr><td><code>hammingAlpha</code></td><td>fp64</td><td>0.54</td><td>0.36–1.0</td></tr>
 <tr><td><code>kaiserBeta</code></td><td>fp64</td><td>6.0</td><td>0.5–12.0</td></tr>
+<tr><td><code>mode</code></td><td>string</td><td><code>"Auto"</code></td><td>Window placement: <code>Auto</code> = centred on the interferogram peak; <code>Manual</code> = centred on the literal X-axis midpoint (index <code>(n-1)/2</code>) plus <code>shiftUm</code>, no peak detection. Window-independent. Workspaces written before this key existed load as <code>"Auto"</code></td></tr>
+<tr><td><code>shiftUm</code></td><td>fp64</td><td>0.0</td><td>Manual placement only: window-centre offset from the X-axis midpoint in um of OPD (0 = dead centre, negative = towards the start of the record). Clamped to ±1e6; ignored when <code>mode</code> is <code>"Auto"</code></td></tr>
 </table>
 
 <h4 id="sd-config-ifg">24.7.2 Interferogram config</h4>
@@ -1698,7 +1733,7 @@ t100/&lt;id&gt;/                                   <span class="c">(member group
   "app": { "name": "FTS Data Explorer", "version": "26.08.3" },
   "applications": {
     "FTS Data Explorer": {
-      "plotDefaults": { "maxAtZero": false, "xAxisBase": 0, "xCorrectionMethod": 0, "peakProminence": 0.02 },
+      "plotDefaults": { "zeroAt": 0, "xAxisBase": 0, "xCorrectionMethod": 0, "peakProminence": 0.02 },
       "selection": {
         "sortedFiles": ["sample_0001.csv"],
         "selectedFiles": ["sample_0001.csv"],
@@ -1713,7 +1748,8 @@ t100/&lt;id&gt;/                                   <span class="c">(member group
       "spectrumView": {
         "xUnit": 0, "yScale": 0, "yAxisMode": 0,
         "detectorSensitivityKVPerW": 0.0, "refLaserUm": 1.550, "zeroPadK": 0,
-        "apodization": { "window": "rectangular", "gaussSigma": 1.0 }
+        "apodization": { "window": "rectangular", "gaussSigma": 1.0,
+                         "mode": "Auto", "shiftUm": 0.0 }
       },
       "averageView": { "xUnit": 0, "yScale": 0, "yAxisMode": 0 },
       "snrView":     { "xUnit": 0, "yScale": 0, "yAxisMode": 0 },
@@ -1731,7 +1767,7 @@ t100/&lt;id&gt;/                                   <span class="c">(member group
 <tr><td><code>app.name</code></td><td>string</td><td>Application name</td></tr>
 <tr><td><code>app.version</code></td><td>string</td><td>Application version</td></tr>
 <tr><td><code>applications</code></td><td>object</td><td>Map of app-name → state</td></tr>
-<tr><td><code>plotDefaults.maxAtZero</code></td><td>bool</td><td></td></tr>
+<tr><td><code>plotDefaults.zeroAt</code></td><td>int</td><td><code>0</code> = <code>Start</code> (0 at the start of the X axis), <code>1</code> = <code>Mid</code> (0 at the geometric middle of the X axis, the Manual apodization window centre), <code>2</code> = <code>Max</code> (0 at the signal maximum). Replaces the removed boolean <code>plotDefaults.maxAtZero</code>, which is still read from older workspaces: <code>true</code> → <code>2</code> (<code>Max</code>), <code>false</code> → <code>0</code> (<code>Start</code>); a file with neither key loads as <code>Start</code></td></tr>
 <tr><td><code>plotDefaults.xAxisBase</code></td><td>i32</td><td>0 = index, 1 = OPD</td></tr>
 <tr><td><code>plotDefaults.xCorrectionMethod</code></td><td>i32</td><td>0 = Hilbert, 1 = Peaks</td></tr>
 <tr><td><code>selection.sortedFiles</code></td><td>string[]</td><td>Display order</td></tr>
@@ -2013,7 +2049,7 @@ experiments/&lt;id&gt;/
 <tr><th>Key</th><th>Type</th><th>Description</th></tr>
 <tr><td><code>memberId</code></td><td>string</td><td>Resolved member id at compute time</td></tr>
 <tr><td><code>dataHash</code></td><td>uint64</td><td>FNV-1a content hash over the member's x/y IEEE-754 bit patterns (stable across app versions)</td></tr>
-<tr><td><code>effectiveParams</code></td><td>object</td><td>Normalized params that determine content: active apodization window's field(s), <code>zeroPadK</code>, <code>refLaserUm</code>, <code>xCorrectionMethod</code>, <code>prominence</code> (peak-finding only). xUnit and sensitivity excluded (display-only).</td></tr>
+<tr><td><code>effectiveParams</code></td><td>object</td><td>Normalized params that determine content: active apodization window's field(s), the placement keys <code>mode</code> / <code>shiftUm</code> (missing = <code>"Auto"</code> / <code>0.0</code>), <code>zeroPadK</code>, <code>refLaserUm</code>, <code>xCorrectionMethod</code>, <code>prominence</code> (peak-finding only). xUnit and sensitivity excluded (display-only).</td></tr>
 <tr><td><code>valid</code></td><td>bool</td><td>False for unresolvable members and legacy entries (dropped silently on load)</td></tr>
 </table>
 <blockquote>Staleness is data-grounded: a snapshot mismatch means the source's data or effective params changed since compute. The user sees a warning and a Recompute button; results are not auto-discarded.</blockquote>
@@ -2053,7 +2089,8 @@ experiments/&lt;id&gt;/
   "artifacts": ["spectra", "average"],
   "spectrum": {
     "zeroPadK": 2,
-    "apodization": { "window": "norton_beer", "nortonBeerFwhm": 1.4 },
+    "apodization": { "window": "norton_beer", "nortonBeerFwhm": 1.4,
+                     "mode": "Auto", "shiftUm": 0.0 },
     "xCorrectionMethod": "hilbert",
     "prominenceThreshold": 0.02
   },
@@ -2070,7 +2107,9 @@ experiments/&lt;id&gt;/
 <tr><td><code>comment</code></td><td>string</td><td><code>""</code></td><td>Free text</td></tr>
 <tr><td><code>artifacts</code></td><td>string[]</td><td>-</td><td>Non-empty subset of <code>spectra</code>, <code>average</code>, <code>snr</code>, <code>t100</code>, <code>allan</code></td></tr>
 <tr><td><code>spectrum.zeroPadK</code></td><td>i32</td><td>0</td><td>N = n·(K+1); 0 = off</td></tr>
-<tr><td><code>spectrum.apodization</code></td><td>object</td><td>-</td><td>Active window + its parameter(s). See <a href="#hdf-single">single-dataset specification §24.7.1</a> for the full window list.</td></tr>
+<tr><td><code>spectrum.apodization</code></td><td>object</td><td>-</td><td>Active window + its parameter(s) + the placement keys <code>mode</code> / <code>shiftUm</code>. See <a href="#hdf-single">single-dataset specification §24.7.1</a> for the full window list.</td></tr>
+<tr><td><code>spectrum.apodization.mode</code></td><td>string</td><td><code>"Auto"</code></td><td><code>Auto</code> (window centred on the detected peak) or <code>Manual</code> (X-axis midpoint + <code>shiftUm</code>, no peak detection). Exact spelling, like the headless <code>apodizationMode</code> key; anything else is a validation error. Always written back as <code>"Auto"</code> / <code>"Manual"</code></td></tr>
+<tr><td><code>spectrum.apodization.shiftUm</code></td><td>fp64</td><td>0.0</td><td>Manual-placement window centre offset in um of OPD; must satisfy |shift| ≤ 1e6, ignored when the mode is <code>Auto</code></td></tr>
 <tr><td><code>spectrum.xCorrectionMethod</code></td><td>string</td><td><code>"hilbert"</code></td><td><code>hilbert</code> | <code>peaks</code></td></tr>
 <tr><td><code>spectrum.prominenceThreshold</code></td><td>fp64</td><td>0.02</td><td>Peak-finding fraction (0.0–0.5), used only with <code>peaks</code></td></tr>
 <tr><td><code>overrides.refLaserUm</code></td><td>fp64 | null</td><td>null</td><td>null = each dataset keeps its own value</td></tr>
@@ -2371,6 +2410,8 @@ The optional configuration file controls the calculation. Create a starting poin
   "spectrum": {
     "zeroPadK":          { "_comment": "Zero-padding factor (0-16).", "value": 0 },
     "apodizationWindow": { "_comment": "Rectangular, Gauss, Triangular, NortonBeer, DolphChebyshev.", "value": "Rectangular" },
+    "apodizationMode":   { "_comment": "Auto (centred on the peak) or Manual (X-axis midpoint + shift).", "value": "Auto" },
+    "apodizationShiftUm":{ "_comment": "Manual mode only: window shift [um] from the X-axis midpoint (-1e6..1e6).", "value": 0.0 },
     "nortonBeerFwhm":    { "_comment": "Norton-Beer FWHM (1.0-2.0).", "value": 1.5 },
     "xCorrectionMethod": { "_comment": "Hilbert or PeakFinding.", "value": "Hilbert" },
     "xUnit":             { "_comment": "cm-1, um, THz.", "value": "cm-1" },
@@ -2393,14 +2434,24 @@ the template self-documenting. The template is grouped by panel:
 </p>
 <table>
 <tr><th>Section</th><th>Key fields</th></tr>
-<tr><td><code>spectrum</code></td><td><code>refLaserWavelengthUm</code>, <code>zeroPadK</code>, <code>apodizationWindow</code>, window parameters, <code>detectorSensitivityKVperW</code>, <code>xCorrectionMethod</code>, <code>peakProminence</code>, <code>xUnit</code>, <code>yScale</code>, <code>yAxisMode</code>, <code>forcedYMin</code>, <code>forcedYMax</code></td></tr>
+<tr><td><code>spectrum</code></td><td><code>refLaserWavelengthUm</code>, <code>zeroPadK</code>, <code>apodizationWindow</code>, window parameters, <code>apodizationMode</code>, <code>apodizationShiftUm</code>, <code>detectorSensitivityKVperW</code>, <code>xCorrectionMethod</code>, <code>peakProminence</code>, <code>xUnit</code>, <code>yScale</code>, <code>yAxisMode</code>, <code>forcedYMin</code>, <code>forcedYMax</code></td></tr>
 <tr><td><code>average</code>, <code>snr</code></td><td><code>xUnit</code>, <code>yScale</code>, <code>yAxisMode</code>, <code>forcedYMin</code>, <code>forcedYMax</code></td></tr>
 <tr><td><code>allan</code></td><td><code>wavelengthDecimation</code>, <code>xRangeMinUm</code>, <code>xRangeMaxUm</code>, <code>calcBase</code>, <code>sliceIndex</code></td></tr>
 <tr><td><code>t100</code></td><td><code>referenceSource</code>, <code>csvReferencePath</code>, the three energy-ratio band pairs</td></tr>
 <tr><td><code>processing</code></td><td><code>workerThreads</code> (<code>-1</code> = AUTO)</td></tr>
 </table>
 <p>
-Values with a documented range are clamped. Unknown enum names warn and fall back to defaults (<code>xCorrectionMethod</code> and <code>referenceSource</code> fall back silently), and a value of the wrong JSON type aborts the run. Applying a configuration that contains a <code>spectrum</code> section also clears the workspace's cached spectra, so the requested artifacts are computed with the configured parameters.
+Values with a documented range are clamped (<code>apodizationShiftUm</code> to ±1e6&nbsp;µm). Unknown enum names warn and fall back to defaults (<code>apodizationMode</code> falls back to <code>Auto</code>; <code>xCorrectionMethod</code> and <code>referenceSource</code> fall back silently), and a value of the wrong JSON type aborts the run. Applying a configuration that contains a <code>spectrum</code> section also clears the workspace's cached spectra, so the requested artifacts are computed with the configured parameters.
+</p>
+
+<p>
+<code>apodizationMode</code> selects where the window sits: <code>Auto</code> (the default) centres
+it on the detected interferogram peak, while <code>Manual</code> centres it on the literal middle of
+the X axis - index <code>(n-1)/2</code>, no peak detection - plus <code>apodizationShiftUm</code>
+micrometres of OPD (<code>0</code> = dead centre). Use <code>Manual</code> when the peak position is
+unreliable or when several runs must apodize identical OPD ranges: the shift is an absolute OPD
+distance, so it does not depend on the individual record's peak. Both keys apply to every window,
+including the selector's chosen one, and reach all artifact paths of a <code>-w</code> run.
 </p>
 
 <h3>27.3 Running from a script</h3>

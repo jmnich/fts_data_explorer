@@ -329,7 +329,11 @@ public:
      * @param K                  Zero-pad factor (N = n*(K+1)); 0 disables padding.
      * @param xUnit              Output X-axis unit.
      * @param apodizationWindow  Apodization window function (default: Rectangular).
-     * @param apodizationParams  Window-specific parameters (sigma, width, etc.).
+     * @param apodizationParams  Window-specific parameters (sigma, width, etc.)
+     *                           plus the placement mode: Auto (peak-stitched,
+     *                           the default) or Manual (X-axis centre shifted
+     *                           by apodShiftUm, converted with the uniform-grid
+     *                           spacing maxOPD/(n-1) um).
      * @return ProcessedSpectrum with spectrumX/spectrumY/correctedX (empty on bad input).
      */
     static ProcessedSpectrum processSpectrum(const std::vector<double>& primaryDetector,

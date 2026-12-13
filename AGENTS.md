@@ -26,7 +26,7 @@ FTS Data Explorer is a scientific GUI for rapid exploration of fourier spectrome
 | Panel | Purpose |
 |-------|---------|
 | **Interferogram View** | 2 stacked plots (reference + primary), shared X. Zoom/pan/shift+drag/ESC. |
-| **Interferogram controls** | X-axis base, max-at-zero, auto-fit Y. |
+| **Interferogram controls** | X-axis base, Zero at (Start / Mid / Max), auto-fit Y. |
 | **Metadata** | All metadata for selected file. |
 | **Files** | File list, checkboxes for Average/SNR/Allan/T100, x to delete (confirm popup), Ctrl+click multi-select (max 5). |
 | **Spectrum** | FFT controls + spectrum plot. |
@@ -36,7 +36,9 @@ FTS Data Explorer is a scientific GUI for rapid exploration of fourier spectrome
 | **100% T** | Transmittance curves, energy ratios, std dev. |
 | **HITRAN Gas Markers** | Per-gas checkbox overlays (8 gases), strength threshold + smoothing; markers drawn on Spectrum/Average plots. |
 
-**Interaction (all plots):** Shift+drag = X range select. Mouse wheel = zoom. Arrows = pan (10%) / navigate files. ESC = reset zoom. Ctrl+Y = auto-fit Y, Ctrl+A = max-at-zero.
+**Interaction (all plots):** Shift+drag = X range select. Mouse wheel = zoom. Arrows = pan (10%) / navigate files. ESC = reset zoom. Ctrl+Y = auto-fit Y, Ctrl+A = cycle the IFG `Zero at` anchor Start → Mid → Max → Start.
+
+**`Zero at`** (`WorkspaceSession::zeroAt`, constants `kZeroAtStart` / `kZeroAtMid` / `kZeroAtMax`) is the IFG X-axis zero anchor: `Start` = 0 at the start of the axis (historical `maxAtZero=false`), `Mid` = 0 at the GEOMETRIC MIDDLE of the axis — the same reference point the Manual apodization window centre uses (`Apodization::windowCenterIndex`: sample index `(n-1)/2`, or `(front+back)/2` of the OPD axis in OPD mode) — and `Max` = 0 at the signal maximum (historical `maxAtZero=true`). Every consumer (plot-X cache, autoscale windows, peak markers, apodization-window overlay) derives its offset from the two helpers in `panels/interferogram_view.cpp` (`sampleZeroOffset` / `opdZeroOffset`) so all of them land on the same axis. Persisted as `plotDefaults.zeroAt` (int); legacy workspaces' boolean `plotDefaults.maxAtZero` is still read (true → Max, false → Start). **Auto-flip:** switching the Spectrum panel's apodization `Window align` to `Manual` sets `zeroAt = Mid` once, in that click branch only (never on load/restore, never per-frame).
 
 **RULE — every data curve is drawn through `decimatePlotCurve`.** This is binding for all current and future plot work; a plot that bypasses it is a bug.
 
@@ -83,9 +85,24 @@ generated at the repo root (gitignored); `stb_image.h` is vendored at the root.
 
 Pipeline: Hilbert X correction, resample, remove mean, apodize, zero-pad, FFT, magnitude, unit conversion. Spectra cached per-file; invalidated on K/wavelength/apodization/raw data change (Y-scale/mode changes do NOT invalidate; xUnit converts in place and does NOT invalidate). First load: sync compute (no blink). Stale cache: async via `pollPendingSpectra()`.
 
+**Apodization placement** is `ApodizationParams::apodMode` (any window):
+`APOD_MODE_AUTO` (0, default) centres the window on the *detected peak* of the
+interferogram — bit-exact historical behaviour; `APOD_MODE_MANUAL` (1) centres
+it on the literal X-axis midpoint (index `(n-1)/2`) plus `apodShiftUm` of OPD
+(converted with the uniform-grid spacing, clamped to the axis) and runs NO peak
+detection. Both go through `Apodization::windowCenterIndex` → `createWindow`.
+The same two settings are persisted as `mode` (`"Auto"`/`"Manual"`) and
+`shiftUm` in the workspace.json apodization object, in a batch recipe's
+`spectrum.apodization`, and as the headless `apodizationMode` /
+`apodizationShiftUm` config keys — one vocabulary, no surface-specific spelling.
+Switching `Window align` TO `Manual` also auto-flips the Interferogram View's
+`Zero at` anchor to `Mid` once (the same midpoint reference; see
+"Layout & interaction" above) — only in that click branch, never on
+load/restore and never per-frame.
+
 # Batch-computation panels (Average/SNR/Allan/T100)
 
-All four share: file selection via Files panel checkboxes, independent X unit (cm-1/um/THz) and Y mode (all/tight/force) per panel, ESC/arrows/shift+drag/scroll interaction, batch-submit to thread pool on first `tickCalculation()`, poll on subsequent calls, cumulative `completedCount_`. Per-panel view state persists with the workspace session (`workspace.json` inside the .h5) — the legacy `[AverageWindow]`-style config keys were removed in the Phase-5 sweep.
+All four share: file selection via Files panel checkboxes, independent X unit (cm-1/um/THz) and Y mode (all/tight/force) per panel, ESC/arrows/shift+drag/scroll interaction, batch-submit to thread pool on first `tickCalculation()`, poll on subsequent calls, cumulative `completedCount_`. Per-panel view state persists with the workspace session (`workspace.json` inside the .h5) — the legacy `[AverageWindow]`-style config keys were removed in the Phase-5 sweep. `applications["FTS Data Explorer"].spectrumView.apodization` carries the window, its parameter(s) and the placement keys `mode` (`"Auto"`/`"Manual"`) / `shiftUm` (µm of OPD); `effectiveApodizationJson` filters the compare to the active window's parameter(s) plus those two placement keys.
 
 Panel-specific (see source headers for full detail):
 
@@ -150,7 +167,7 @@ Fails -> "Error: <msg>" to stderr, non-zero exit.
 | `-cmp <sample.h5> <reference.h5> <output type> <output dir> [<config.json>]` | Compare two workspaces: compute average spectrum from each, export **both curves on the shared reference grid** (sample interpolated onto the reference axis — the same overlay the UI Comparator shows). Optional processing config applies to **both** workspaces. Output type: `Comparator spectra` |
 | `-abs <sample.h5> <reference.h5> <output dir> [<config.json>]` | Absorbance experiment: average spectrum of each workspace, then T% and A = −log₁₀(T) on the reference grid via `computeAbsorbanceCurve` (`workspace/absorbance_math.h`) — the same math the Absorbance tab plots. Writes one CSV with both columns; `absorbance.xUnit` selects the X unit |
 | `-sync-converters` | Clone (first) or pull the converter repo |
-| `-t` | Create `template.json` (config template) |
+| `-t` | Create `template.json` (config template). The `spectrum` section includes the apodization keys: `apodizationWindow`, its parameter(s), and the placement pair `apodizationMode` (`"Auto"` default / `"Manual"`, unknown → warning + Auto) and `apodizationShiftUm` (µm, default 0.0, clamped to ±1e6) |
 | `-r` | Reset: delete `~/.fts_data_explorer_config` and `imgui.ini` |
 
 # Build
@@ -223,7 +240,9 @@ independent Python reimplementation + frozen golden `.h5` archives. Tests
 11-13 drive the three roundtrip binaries (`fts_hdf_roundtrip`,
 `fts_multi_workspace_roundtrip`, `fts_session_roundtrip`). Tests 14-17 and 21
 compile and run standalone C++ assert tests (batch recipes, HITRAN bands,
-resample grid, text wrapping, max-min decimation). Test 18 runs the HDF5
+resample grid, text wrapping, max-min decimation; test14 additionally links
+`workspace/apodization.cpp` + the built fftw3 for the apodization placement
+math). Test 18 runs the HDF5
 conformance closed loop (converter -> .h5 -> C++ -w -> validator); tests 19-20
 cover the auto-updater. Tests 11-18 are skipped gracefully when their
 binary/dependency is absent.

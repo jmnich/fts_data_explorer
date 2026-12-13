@@ -480,15 +480,10 @@ void SpectralPlotView::captureLimits() {
 
 // Shared §12 toggle-button row: pushes the 3 button colors per button and
 // pops them again. Returns true exactly on the frame the selection changed.
+// The color logic is shared with the panels via renderToggleButton
+// (spectral_plot.h) so every toggle pair looks identical.
 static bool toggleButton(const char* label, bool selected) {
-    const ImVec4 colActive = ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive);
-    const ImVec4 colInactive(0.22f, 0.22f, 0.22f, 0.7f);
-    ImGui::PushStyleColor(ImGuiCol_Button,        selected ? colActive : colInactive);
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, selected ? colActive : colInactive);
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive,  colActive);
-    const bool clicked = ImGui::Button(label);
-    ImGui::PopStyleColor(3);
-    return clicked;
+    return renderToggleButton(label, selected);
 }
 
 bool SpectralPlotView::renderXUnitButtons(const char* idSuffix) {

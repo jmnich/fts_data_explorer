@@ -217,6 +217,8 @@ static void handleTemplate() {
     setting(spec, "refLaserWavelengthUm", 1.550, "Reference laser wavelength in micrometers. Default: 1.550");
     setting(spec, "zeroPadK", 0, "Zero-padding factor (0-16). Output bins = N*(K+1). 0 = no padding.");
     setting(spec, "apodizationWindow", "Rectangular", "Apodization window: Rectangular, Gauss, Triangular, NortonBeer, DolphChebyshev");
+    setting(spec, "apodizationMode", "Auto", "Apodization window placement: Auto (window centered on the interferogram peak) or Manual (window centered on the X-axis midpoint plus apodizationShiftUm, no peak search).");
+    setting(spec, "apodizationShiftUm", 0.0f, "Window center shift in micrometers, added to the X-axis midpoint. Only used when apodizationMode = Manual. Clamped to -1e6..1e6. 0 = centered.");
     setting(spec, "gaussSigma", 1.0f, "Gauss sigma fraction (1.0-3.0). Only used when apodizationWindow = Gauss.");
     setting(spec, "rectWidth", 1.0f, "Rectangular window width fraction (0.05-1.0). Only used when apodizationWindow = Rectangular.");
     setting(spec, "rectAsymMode", true, "Rectangular window mode (true=asymmetric, false=symmetric).");
@@ -318,6 +320,15 @@ static int jsonYAxisModeToInt(const std::string& s) {
     std::cerr << "Warning: unknown yAxisMode '" << s << "' — using all" << std::endl;
     return 0;
 }
+// Apodization window placement: 0 = Auto (peak-centered), 1 = Manual
+// (X-axis midpoint + apodizationShiftUm).
+static int jsonApodModeToInt(const std::string& s) {
+    if (s == "Auto")   return 0;
+    if (s == "Manual") return 1;
+    std::cerr << "Warning: unknown apodizationMode '" << s
+              << "' — using Auto" << std::endl;
+    return 0;
+}
 static int jsonApodToInt(const std::string& s) {
     if (s == "Rectangular")    return 0;
     if (s == "Gauss")          return 1;
@@ -359,6 +370,11 @@ static void applyJsonConfig(AppState& state, const json& j) {
         state.active->spectrum.apodizationParams.rectAsymMode = jsonVal<bool>(s, "rectAsymMode", true);
         state.active->spectrum.apodizationParams.nortonBeerFwhm = std::clamp(jsonVal<float>(s, "nortonBeerFwhm", 1.5f), 1.0f, 2.0f);
         state.active->spectrum.apodizationParams.dolphChebyshevAt = std::clamp(jsonVal<float>(s, "dolphChebyshevAttenuationDb", 60.0f), 50.0f, 160.0f);
+        // Window placement (independent of the selected window): Auto =
+        // peak-centered (unchanged), Manual = X-axis midpoint + shift, no peak
+        // search. Clamp the shift like every other ranged key.
+        state.active->spectrum.apodizationParams.apodMode = jsonApodModeToInt(jsonVal<std::string>(s, "apodizationMode", "Auto"));
+        state.active->spectrum.apodizationParams.apodShiftUm = std::clamp(jsonVal<float>(s, "apodizationShiftUm", 0.0f), -1.0e6f, 1.0e6f);
         state.active->spectrum.detectorSensitivity = jsonVal<float>(s, "detectorSensitivityKVperW", 0.0f);
         // F12: case-insensitive match — "peakfinding"/"peakFinding" must not
         // silently fall back to Hilbert.

@@ -1,8 +1,11 @@
 // Standalone assert check for the batch recipe model (session/batch_engine.h):
 // JSON validation, round-trip identity, built-ins, capture-from-workspace, and
 // derivative stripping. The pure logic is header-only — nothing to link.
+// Apodization placement ("mode" Auto/Manual + "shiftUm") is covered at the
+// recipe-JSON level here; the placement math itself (windowCenterIndex) is
+// asserted by the companion test_apod_center.cpp.
 // Build (from repo root):
-//   g++ -std=c++17 -I. -Ifftw-3.3.10/api \
+//   g++ -std=c++17 -I. -Iworkspace -Ifftw-3.3.10/api \
 //       -Ibuild/linux-release/_deps/nlohmann_json-src/include \
 //       test_harness/tests/test14_batch_recipes/test_batch_recipes.cpp \
 //       -o /tmp/test_batch_recipes && /tmp/test_batch_recipes
@@ -31,7 +34,9 @@ static bool recipesEqual(const Recipe& a, const Recipe& b) {
         a.apodParams.nortonBeerFwhm != b.apodParams.nortonBeerFwhm ||
         a.apodParams.dolphChebyshevAt != b.apodParams.dolphChebyshevAt ||
         a.apodParams.hammingAlpha != b.apodParams.hammingAlpha ||
-        a.apodParams.kaiserBeta != b.apodParams.kaiserBeta)
+        a.apodParams.kaiserBeta != b.apodParams.kaiserBeta ||
+        a.apodParams.apodMode != b.apodParams.apodMode ||
+        a.apodParams.apodShiftUm != b.apodParams.apodShiftUm)
         return false;
     return a.energyRatios == b.energyRatios;
 }
@@ -156,6 +161,65 @@ static void testRecipeFromJson() {
     assert(t.energyRatios[2].second == "Max");
 }
 
+// ── 1b. apodization placement (mode / shiftUm) ──────────────────────────────
+// The placement keys are window-independent: they decide WHERE the window
+// sits (Auto = interferogram peak, Manual = X-axis midpoint + shift) and are
+// validated with the same rules as the headless apodizationMode /
+// apodizationShiftUm keys.
+static void testApodPlacement() {
+    std::string err;
+    // apodization placement: "mode" (default Auto) + "shiftUm" (default 0)
+    err.clear();
+    Recipe autoMode = recipeFromJson(nlohmann::json{{"name", "x"}, {"artifacts", {"snr"}},
+                                                    {"spectrum", {{"apodization", {{"window", "hann"}}}}}}, err);
+    assert(err.empty());
+    assert(autoMode.apodParams.apodMode == 0);            // Auto is the default
+    assert(autoMode.apodParams.apodShiftUm == 0.0f);
+    err.clear();
+    Recipe manual = recipeFromJson(nlohmann::json{{"name", "x"}, {"artifacts", {"snr"}},
+                                                  {"spectrum", {{"apodization",
+                                                      {{"window", "norton_beer"},
+                                                       {"nortonBeerFwhm", 1.4},
+                                                       {"mode", "Manual"},
+                                                       {"shiftUm", -12.5}}}}}}, err);
+    assert(err.empty());
+    assert(manual.apodParams.apodMode == 1);              // Manual
+    assert(manual.apodParams.apodShiftUm == -12.5f);
+    assert(manual.apodParams.nortonBeerFwhm == 1.4f);     // window param still parsed
+    // Mode spelling is exact "Auto"/"Manual" (same vocabulary as the headless
+    // apodizationMode key) — anything else is REJECTED, never a silent Auto.
+    assert(std::string(batch_recipe_detail::apodModeName(0)) == "Auto");
+    assert(std::string(batch_recipe_detail::apodModeName(1)) == "Manual");
+    const char* badModes[3] = {"manual", "AUTO", "manuell"};
+    for (const char* bm : badModes) {
+        err.clear();
+        recipeFromJson(nlohmann::json{{"name", "x"}, {"artifacts", {"snr"}},
+                                      {"spectrum", {{"apodization",
+                                          {{"window", "hann"}, {"mode", bm}}}}}}, err);
+        assert(!err.empty() && err.find("mode") != std::string::npos);
+    }
+    err.clear(); recipeFromJson(nlohmann::json{{"name", "x"}, {"artifacts", {"snr"}},
+                                               {"spectrum", {{"apodization",
+                                                   {{"window", "hann"}, {"mode", 1}}}}}}, err);
+    assert(!err.empty() && err.find("mode") != std::string::npos);
+    // shiftUm: numeric, |shift| <= 1e6 um (same bound as the headless clamp)
+    err.clear(); recipeFromJson(nlohmann::json{{"name", "x"}, {"artifacts", {"snr"}},
+                                               {"spectrum", {{"apodization",
+                                                   {{"window", "hann"}, {"shiftUm", 2.0e6}}}}}}, err);
+    assert(!err.empty() && err.find("shiftUm") != std::string::npos);
+    err.clear(); recipeFromJson(nlohmann::json{{"name", "x"}, {"artifacts", {"snr"}},
+                                               {"spectrum", {{"apodization",
+                                                   {{"window", "hann"}, {"shiftUm", "10"}}}}}}, err);
+    assert(!err.empty() && err.find("shiftUm") != std::string::npos);
+    err.clear();
+    Recipe edge = recipeFromJson(nlohmann::json{{"name", "x"}, {"artifacts", {"snr"}},
+                                                {"spectrum", {{"apodization",
+                                                    {{"window", "hann"}, {"mode", "Auto"},
+                                                     {"shiftUm", -1.0e6}}}}}}, err);
+    assert(err.empty() && edge.apodParams.apodMode == 0 &&
+           edge.apodParams.apodShiftUm == -1.0e6f);
+}
+
 // ── 2. round-trip identity ──────────────────────────────────────────────────
 static void testRoundTrip() {
     for (const Recipe& r : builtinRecipes()) {
@@ -171,6 +235,8 @@ static void testRoundTrip() {
     o.zeroPadK = 6;
     o.apodWindow = static_cast<int>(ApodizationWindow::Gauss);
     o.apodParams.gaussSigma = 2.4f;
+    o.apodParams.apodMode = 1;            // Manual placement
+    o.apodParams.apodShiftUm = 250.5f;    // +250.5 um off the axis midpoint
     o.xCorrectionMethod = 1;
     o.prominenceThreshold = 0.11f;
     o.hasRefLaserOverride = true;
@@ -185,6 +251,14 @@ static void testRoundTrip() {
     Recipe back = recipeFromJson(recipeToJson(o), err);
     assert(err.empty());
     assert(recipesEqual(o, back));
+    // ... the placement keys survive the round-trip in canonical form
+    const nlohmann::json oJson = recipeToJson(o);
+    assert(oJson["spectrum"]["apodization"]["mode"] == "Manual");
+    assert(oJson["spectrum"]["apodization"]["shiftUm"] == 250.5f);
+    // built-ins carry the Auto default explicitly
+    const nlohmann::json bJson = recipeToJson(builtinRecipes()[0]);
+    assert(bJson["spectrum"]["apodization"]["mode"] == "Auto");
+    assert(bJson["spectrum"]["apodization"]["shiftUm"] == 0.0f);
     // t100-only recipe keeps the t100 section; non-t100 recipes drop it
     const nlohmann::json avgJson = recipeToJson(builtinRecipes()[0]);
     const nlohmann::json allJson = recipeToJson(builtinRecipes()[3]);
@@ -200,6 +274,8 @@ static void testBuiltins() {
     for (const Recipe& r : bs) {
         assert(r.zeroPadK == 2);
         assert(r.apodWindow == static_cast<int>(ApodizationWindow::NortonBeer));
+        assert(r.apodParams.apodMode == 0);       // Auto (peak-centered)
+        assert(r.apodParams.apodShiftUm == 0.0f);
         assert(r.xCorrectionMethod == 0);
         assert(!r.hasRefLaserOverride && !r.hasSensitivityOverride);
         assert(!recipeHas(r, "allan"));
@@ -244,7 +320,8 @@ static Workspace syntheticWorkspace() {
             {"spectrumView", {
                 {"xUnit", 0}, {"refLaserUm", 1.58}, {"zeroPadK", 3},
                 {"detectorSensitivityKVPerW", 2.5},
-                {"apodization", {{"window", "norton_beer"}, {"nortonBeerFwhm", 1.3}}},
+                {"apodization", {{"window", "norton_beer"}, {"nortonBeerFwhm", 1.3},
+                                 {"mode", "Manual"}, {"shiftUm", 4.5}}},
             }},
             {"plotDefaults", {{"xCorrectionMethod", 1}, {"peakProminence", 0.05}}},
             {"t100View", {{"energyRatios", {
@@ -269,6 +346,8 @@ static void testRecipeFromWorkspace() {
     assert(r.zeroPadK == 3);
     assert(r.apodWindow == static_cast<int>(ApodizationWindow::NortonBeer));
     assert(r.apodParams.nortonBeerFwhm == 1.3f);
+    assert(r.apodParams.apodMode == 1);        // captured Manual placement
+    assert(r.apodParams.apodShiftUm == 4.5f);
     assert(r.xCorrectionMethod == 1 && r.prominenceThreshold == 0.05f);
     assert(!r.hasRefLaserOverride && r.refLaserUm == 1.58);
     assert(!r.hasSensitivityOverride && r.detectorSensitivityKVPerW == 2.5);
@@ -306,12 +385,17 @@ static void testStripAllDerivatives() {
     assert(ws.allanWerle.members.empty());
 }
 
+// One "section <name>: pass" line per group so the Python wrapper can report
+// them as individual comparisons.
+#define RUN_SECTION(fn) do { fn(); std::printf("section %s: pass\n", #fn); } while (0)
+
 int main() {
-    testRecipeFromJson();
-    testRoundTrip();
-    testBuiltins();
-    testRecipeFromWorkspace();
-    testStripAllDerivatives();
+    RUN_SECTION(testRecipeFromJson);
+    RUN_SECTION(testApodPlacement);
+    RUN_SECTION(testRoundTrip);
+    RUN_SECTION(testBuiltins);
+    RUN_SECTION(testRecipeFromWorkspace);
+    RUN_SECTION(testStripAllDerivatives);
     std::printf("batch_recipes: all checks passed\n");
     return 0;
 }

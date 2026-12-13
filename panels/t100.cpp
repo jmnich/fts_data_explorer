@@ -85,6 +85,9 @@ void T100Spectrum::reset() {
     ratioSpreadA = ratioSpreadB = ratioSpreadC = 0.0;
     ratioStdDevA = ratioStdDevB = ratioStdDevC = 0.0;
     stdWasAvailable_ = false;
+    // Cached draw-time ranges follow the (now empty) curves.
+    transYRange_.clear();
+    stdYRange_.invalidate();
 }
 
 bool T100Spectrum::setReferenceFromCurrentSpectrum() {
@@ -520,6 +523,7 @@ void T100Spectrum::clearStdDev() {
     stdProgressCurrent = 0;
     cachedStdX.clear();
     cachedStdY.clear();
+    stdYRange_.invalidate();   // cached draw-time range of the cleared curve
     calcStdCommonX.clear();
     calcStdStats.clear();
     calcStdBins = 0;
@@ -900,10 +904,13 @@ void T100Spectrum::renderT100Contents(bool showTrackingCursor) {
     f.yDataRange = [this](double& y0, double& y1) -> bool {
         bool have = false;
         for (const auto& kv : cachedTransY) {
-            if (kv.second.empty()) continue;
-            auto mmY = std::minmax_element(kv.second.begin(), kv.second.end());
-            if (!have) { y0 = *mmY.first; y1 = *mmY.second; have = true; }
-            else { y0 = std::min(y0, *mmY.first); y1 = std::max(y1, *mmY.second); }
+            // Cached per-curve (min,max) — the minmax_element this replaces
+            // scanned every full-resolution transmittance curve on each
+            // supplier call.
+            RangeCacheEntry& rc = transYRange_[kv.first];
+            if (!rc.resolve(kv.second)) continue;
+            if (!have) { y0 = rc.lo; y1 = rc.hi; have = true; }
+            else { y0 = std::min(y0, rc.lo); y1 = std::max(y1, rc.hi); }
         }
         return have;
     };
@@ -1094,6 +1101,14 @@ void T100Spectrum::renderT100Contents(bool showTrackingCursor) {
         std::set<std::string> liveDecKeys{kStdDevDecKey};
         for (const auto& entry : cachedTransX) liveDecKeys.insert(entry.first);
         transDecimate_.prune(liveDecKeys);
+        // Cached Y ranges follow the same live set (they are keyed by fileId
+        // only, so the std-dev sentinel key is not one of them).
+        for (auto it = transYRange_.begin(); it != transYRange_.end();) {
+            if (cachedTransY.find(it->first) == cachedTransY.end())
+                it = transYRange_.erase(it);
+            else
+                ++it;
+        }
     }
     plot.armPendingLimits(f);
     if (ImPlot::BeginSubplots(workspacePlotId("T100Stack").c_str(), rows, 1,
@@ -1217,13 +1232,9 @@ void T100Spectrum::renderT100Contents(bool showTrackingCursor) {
             if (!(x0 < x1) && f.xDataRange) f.xDataRange(x0, x1);
             if (x0 < x1)
                 SpectralPlotView::setupAxisTicksLimited(ImAxis_X1, x0, x1);
-            if (!cachedStdY.empty()) {
-                auto mmStd = std::minmax_element(cachedStdY.begin(),
-                                                 cachedStdY.end());
-                if (*mmStd.first < *mmStd.second)
-                    SpectralPlotView::setupAxisTicksLimited(
-                        ImAxis_Y1, *mmStd.first, *mmStd.second);
-            }
+            if (stdYRange_.resolve(cachedStdY) && stdYRange_.lo < stdYRange_.hi)
+                SpectralPlotView::setupAxisTicksLimited(
+                    ImAxis_Y1, stdYRange_.lo, stdYRange_.hi);
         }
 
         ImPlotSpec stdSpec;

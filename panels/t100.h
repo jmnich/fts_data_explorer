@@ -14,6 +14,7 @@
 #include "spectral_plot.h"
 #include "spectral_toolbox.h"
 #include "running_stats.h"
+#include "range_cache.h"
 
 struct InterferogramData;
 class AppState;
@@ -38,6 +39,13 @@ public:
     // exists only in the drawn buffers.
     static constexpr const char* kStdDevDecKey = "##stddev";
     DecimationCacheSet transDecimate_;
+    // Cached (min,max) ranges for the axis/tick suppliers (RangeCacheEntry, see
+    // panels/range_cache.h): one per transmittance curve (keyed by fileId) plus
+    // one for the std-dev curve. The old code ran std::minmax_element over
+    // every full-resolution curve in the Y supplier and again in the std-dev
+    // plot's unconditional tick block — every frame while hovering.
+    std::map<std::string, RangeCacheEntry> transYRange_;
+    RangeCacheEntry stdYRange_;
     bool transmittanceAvailable;
 
     // Full-resolution transmittance curves for the workspace mirror. The T100

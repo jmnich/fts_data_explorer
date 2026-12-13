@@ -12,6 +12,7 @@
 #include "spectral_pool.h"
 #include "spectral_plot.h"
 #include "stale_overlay.h"   // StaleDetail + renderStaleDataOverlay
+#include "range_cache.h"    // RangeCacheEntry (cached curve ranges)
 
 #include <imgui.h>   // ImVec4 (ComparatorCurve::color)
 
@@ -235,6 +236,18 @@ public:
     bool   gatheredDbValid_ = false;
     bool   gatheredDbNormalize_ = false;
     double gatheredDbRefMaxKey_ = 0.0;
+    // Cached display-space (min,max) per gathered curve for the Y-axis
+    // supplier (RangeCacheEntry, see panels/range_cache.h), parallel to
+    // gatheredCurves_. The supplier used to re-scan EVERY curve point by point
+    // (with a dB transform per point) on every setupAxes call — i.e. on every
+    // hover frame. Invalidated whenever the gather or the dB parameters
+    // change; the entry key also carries the y-scale / dB bits, the source
+    // pointer/size and an O(1) content stamp.
+    std::vector<RangeCacheEntry> gatheredYRange_;
+    bool   gatheredYRangeValid_ = false;
+    int    gatheredYRangeScale_ = -1;
+    bool   gatheredYRangeNormalize_ = false;
+    double gatheredYRangeRefMax_ = 0.0;
     // Draw-time max-min decimation caches for the gathered curves, keyed by
     // curve POSITION (DecimationCacheSet::indexKey — see
     // panels/minmax_decimation.{h,cpp}; the drawn lines are decimated, the

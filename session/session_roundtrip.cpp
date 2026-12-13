@@ -105,7 +105,7 @@ void populateSession(WorkspaceSession& s, const std::string& tag, const std::str
     s.multiSelectMode = true;
     s.shiftSelectMode = false;
     s.lastSelectedIndex = 1;
-    s.maxAtZero = true;
+    s.zeroAt = WorkspaceSession::kZeroAtMax;
 
     InterferogramData d;
     d.referenceDetector = {1.0, 2.0, 3.0};
@@ -139,7 +139,7 @@ void populateSession(WorkspaceSession& s, const std::string& tag, const std::str
     s.last_x_min = 5.0; s.last_x_max = 6.0;
     s.pendingIfgXRestore = true;
     s.ifgRestoreAxisBase = 1;
-    s.ifgRestoreMaxAtZero = true;
+    s.ifgRestoreZeroAt = WorkspaceSession::kZeroAtMax;
     s.last_ref_y_min = 7.0f; s.last_ref_y_max = 8.0f;
     s.last_prim_y_min = 9.0f; s.last_prim_y_max = 10.0f;
     s.leftArrowPressedLastFrame = true;
@@ -160,9 +160,14 @@ void populateSession(WorkspaceSession& s, const std::string& tag, const std::str
     s.spectrum.refLaserTextbox = 1.55f;
     s.spectrum.Kpadding = 2;
     s.spectrum.plot.yAxisMode = 1;
+    // Non-default apodization placement: Manual + a negative shift, so the
+    // park/resume equality checks actually carry the new fields.
+    s.spectrum.apodizationParams.apodMode = APOD_MODE_MANUAL;
+    s.spectrum.apodizationParams.apodShiftUm = -12.5f;
     s.spectrum.cachedSpectra["record_0"] = {0.1, 0.2};
     s.spectrum.cachedFrequencies["record_0"] = {100.0, 200.0};
-    s.spectrum.lastSpectrumParams["record_0"] = {1, 1, 1, 1, 1, 1, 1, 1};
+    s.spectrum.lastSpectrumParams["record_0"] =
+        {1, 1, 1, 1, 1, 1, 1, 1, 1, 1};
     s.spectrum.showTrackingCursor = true;
 
     s.averageSpectrum.averageAvailable = true;
@@ -251,6 +256,9 @@ void checkSpectrumEq(const Spectrum& a, const Spectrum& b) {
     CHECK(a.Kpadding == b.Kpadding);
     CHECK(a.apodizationSelector == b.apodizationSelector);
     CHECK(a.apodizationParams.gaussSigma == b.apodizationParams.gaussSigma);
+    // Window placement (Auto/Manual + absolute OPD shift in um).
+    CHECK(a.apodizationParams.apodMode == b.apodizationParams.apodMode);
+    CHECK(a.apodizationParams.apodShiftUm == b.apodizationParams.apodShiftUm);
     CHECK(a.plot.yAxisMode == b.plot.yAxisMode);
     CHECK(a.plot.forcedYMin == b.plot.forcedYMin && a.plot.forcedYMax == b.plot.forcedYMax);
     CHECK(a.spectrumDirty == b.spectrumDirty);
@@ -473,7 +481,7 @@ void checkMirrored(const L& a, const R& b) {
     CHECK(a.multiSelectMode == b.multiSelectMode);
     CHECK(a.shiftSelectMode == b.shiftSelectMode);
     CHECK(a.lastSelectedIndex == b.lastSelectedIndex);
-    CHECK(a.maxAtZero == b.maxAtZero);
+    CHECK(a.zeroAt == b.zeroAt);
     CHECK(a.sortedFiles == b.sortedFiles);
     CHECK(a.filesSelectedForAveraging == b.filesSelectedForAveraging);
 
@@ -491,7 +499,7 @@ void checkMirrored(const L& a, const R& b) {
     CHECK(a.last_x_min == b.last_x_min && a.last_x_max == b.last_x_max);
     CHECK(a.pendingIfgXRestore == b.pendingIfgXRestore);
     CHECK(a.ifgRestoreAxisBase == b.ifgRestoreAxisBase);
-    CHECK(a.ifgRestoreMaxAtZero == b.ifgRestoreMaxAtZero);
+    CHECK(a.ifgRestoreZeroAt == b.ifgRestoreZeroAt);
     CHECK(a.last_ref_y_min == b.last_ref_y_min && a.last_ref_y_max == b.last_ref_y_max);
     CHECK(a.last_prim_y_min == b.last_prim_y_min && a.last_prim_y_max == b.last_prim_y_max);
     CHECK(a.leftArrowPressedLastFrame == b.leftArrowPressedLastFrame);
@@ -2277,7 +2285,7 @@ void test17_ifgViewStateRoundTrip() {
     ws.last_x_min = 1234.5;
     ws.last_x_max = 6789.0;
     ws.xAxisBase = 1;          // saved convention (OPD)
-    ws.maxAtZero = true;
+    ws.zeroAt = WorkspaceSession::kZeroAtMax;
 
     const nlohmann::json vs = viewStateJson(ws);
     CHECK(vs.contains("interferogramView"));
@@ -2287,7 +2295,7 @@ void test17_ifgViewStateRoundTrip() {
     CHECK(!vs["interferogramView"].contains("enableDownsampling"));
 
     // Restore into a fresh session: the latch arms with the window and the
-    // saved axis convention (plotDefaults restores xAxisBase/maxAtZero first).
+    // saved axis convention (plotDefaults restores xAxisBase/zeroAt first).
     WorkspaceSession ws2;
     ws2.key = "ifg-roundtrip-2";
     ws2.workspace.workspaceJson = {{"applications", {{"FTS Data Explorer", vs}}}};
@@ -2295,9 +2303,9 @@ void test17_ifgViewStateRoundTrip() {
     CHECK(ws2.pendingIfgXRestore);
     CHECK(ws2.last_x_min == 1234.5 && ws2.last_x_max == 6789.0);
     CHECK(ws2.xAxisBase == 1);
-    CHECK(ws2.maxAtZero == true);
+    CHECK(ws2.zeroAt == WorkspaceSession::kZeroAtMax);
     CHECK(ws2.ifgRestoreAxisBase == 1);
-    CHECK(ws2.ifgRestoreMaxAtZero == true);
+    CHECK(ws2.ifgRestoreZeroAt == WorkspaceSession::kZeroAtMax);
 
     // No saved window -> no latch; the first-load autoscale owns the view.
     WorkspaceSession ws4;
@@ -2321,7 +2329,43 @@ void test17_ifgViewStateRoundTrip() {
     CHECK(ws5.pendingIfgXRestore);
     CHECK(ws5.last_x_min == 1234.5 && ws5.last_x_max == 6789.0);
     CHECK(ws5.ifgRestoreAxisBase == 1);
-    CHECK(ws5.ifgRestoreMaxAtZero == true);
+    CHECK(ws5.ifgRestoreZeroAt == WorkspaceSession::kZeroAtMax);
+
+    // "Zero at" persistence: written as an int, and the legacy boolean
+    // plotDefaults.maxAtZero migrates (true -> Max, false -> Start; neither
+    // key -> Start = the fresh-session default).
+    CHECK(vs["plotDefaults"].contains("zeroAt"));
+    CHECK(!vs["plotDefaults"].contains("maxAtZero"));
+    CHECK(vs["plotDefaults"]["zeroAt"].get<int>() == WorkspaceSession::kZeroAtMax);
+    {
+        auto legacyJson = [](bool writeBool, bool maxAtZero) {
+            nlohmann::json j = nlohmann::json::object();
+            if (writeBool) j["plotDefaults"] = {{"maxAtZero", maxAtZero}};
+            return j;
+        };
+        auto restore = [](const nlohmann::json& pd) {
+            WorkspaceSession w;
+            w.key = "ifg-zeroat-legacy";
+            w.workspace.workspaceJson = {{"applications", {{"FTS Data Explorer", pd}}}};
+            applyViewState(w);
+            return w.zeroAt;
+        };
+        CHECK(restore(legacyJson(true, true)) == WorkspaceSession::kZeroAtMax);
+        CHECK(restore(legacyJson(true, false)) == WorkspaceSession::kZeroAtStart);
+        CHECK(restore(legacyJson(false, false)) == WorkspaceSession::kZeroAtStart);
+        // Explicit int keys win and round-trip for all three values.
+        for (int v : {WorkspaceSession::kZeroAtStart, WorkspaceSession::kZeroAtMid,
+                      WorkspaceSession::kZeroAtMax}) {
+            WorkspaceSession w;
+            w.key = "ifg-zeroat-int";
+            w.zeroAt = v;
+            CHECK(viewStateJson(w)["plotDefaults"]["zeroAt"].get<int>() == v);
+            CHECK(restore(viewStateJson(w)) == v);
+        }
+        // An out-of-range int falls back to the legacy boolean / Start.
+        CHECK(restore(nlohmann::json{{"plotDefaults", {{"zeroAt", 9}}}}) ==
+              WorkspaceSession::kZeroAtStart);
+    }
 
     std::printf("test17: IFG view-state round-trip OK\n");
 }
@@ -2611,7 +2655,7 @@ void test21_drawTimeDecimation() {
     ws.shouldAutoscale = false;
     ws.pendingIfgXRestore = true;               // one-shot restore latch
     ws.ifgRestoreAxisBase = ws.xAxisBase;
-    ws.ifgRestoreMaxAtZero = ws.maxAtZero;
+    ws.ifgRestoreZeroAt = ws.zeroAt;
     ws.last_x_min = 100000.0;
     ws.last_x_max = 101000.0;
     renderFrame();
@@ -2631,6 +2675,104 @@ void test21_drawTimeDecimation() {
     ImGui::DestroyContext();
     appState.active = nullptr;
     std::printf("test21: draw-time decimation + full-res sources OK\n");
+}
+
+// Apodization window PLACEMENT (Manual mode): the workspace.json apodization
+// object carries "mode" ("Auto"/"Manual") and "shiftUm"; workspaces written
+// before the feature load as Auto/0, the window-aware effective comparison
+// normalizes the missing keys to that same default (legacy member configs are
+// never stale), and the Auto path stays bit-exactly peak-centred while Manual
+// centres on (n-1)/2 + shift/deltaUm.
+void test22_apodizationPlacement() {
+    std::printf("test22: apodization placement (Auto/Manual) round-trip...\n");
+
+    WorkspaceSession ws;
+    ws.key = "apod-placement";
+    ws.spectrum.apodizationSelector = static_cast<int>(ApodizationWindow::Hann);
+    ws.spectrum.apodizationParams.apodMode = APOD_MODE_MANUAL;
+    ws.spectrum.apodizationParams.apodShiftUm = -12.5f;
+
+    const nlohmann::json vs = viewStateJson(ws);
+    const nlohmann::json& stored = vs["spectrumView"]["apodization"];
+    CHECK(stored["mode"] == "Manual");
+    CHECK(stored["shiftUm"].get<double>() == -12.5);
+
+    // Restore into a fresh session: both keys come back.
+    Workspace ws2;
+    ws2.workspaceJson = {{"applications", {{"FTS Data Explorer", vs}}}};
+    Spectrum restored;
+    int xMethod = 0;
+    float prominence = 0.02f;
+    CHECK(persistedSpectrumParams(ws2, restored, xMethod, prominence));
+    CHECK(restored.apodizationParams.apodMode == APOD_MODE_MANUAL);
+    CHECK(restored.apodizationParams.apodShiftUm == -12.5f);
+
+    // OLD WORKSPACES (no placement keys) load as Auto/0 — never inheriting
+    // Manual parameters from whatever the target session carried.
+    nlohmann::json legacy = vs;
+    legacy["spectrumView"]["apodization"].erase("mode");
+    legacy["spectrumView"]["apodization"].erase("shiftUm");
+    Workspace ws3;
+    ws3.workspaceJson = {{"applications", {{"FTS Data Explorer", legacy}}}};
+    Spectrum old;
+    old.apodizationParams.apodMode = APOD_MODE_MANUAL;
+    old.apodizationParams.apodShiftUm = 5.0f;
+    CHECK(persistedSpectrumParams(ws3, old, xMethod, prominence));
+    CHECK(old.apodizationParams.apodMode == APOD_MODE_AUTO);
+    CHECK(old.apodizationParams.apodShiftUm == 0.0f);
+
+    // Effective (window-aware) comparison: placement counts for EVERY window,
+    // and missing placement keys normalize to Auto/0.
+    const nlohmann::json cfgLegacy = {{"window", "hann"}};
+    const nlohmann::json cfgAuto = {{"window", "hann"}, {"mode", "Auto"}, {"shiftUm", 0.0}};
+    const nlohmann::json cfgManual = {{"window", "hann"}, {"mode", "Manual"}, {"shiftUm", -12.5}};
+    CHECK(effectiveApodizationJson(cfgLegacy) == effectiveApodizationJson(cfgAuto));
+    CHECK(effectiveApodizationJson(cfgLegacy) != effectiveApodizationJson(cfgManual));
+
+    // Centre index: Auto = detected peak; Manual = (n-1)/2 + shift/deltaUm.
+    const std::size_t n = 11;
+    ApodizationParams params;
+    params.apodMode = APOD_MODE_AUTO;
+    CHECK(Apodization::windowCenterIndex(n, 3, 0.5, params) == 3.0);
+    params.apodMode = APOD_MODE_MANUAL;
+    CHECK(Apodization::windowCenterIndex(n, 3, 0.5, params) == 5.0);    // dead centre
+    params.apodShiftUm = 1.0f;
+    CHECK(Apodization::windowCenterIndex(n, 3, 0.5, params) == 7.0);    // +2 samples
+    params.apodShiftUm = -1.0f;
+    CHECK(Apodization::windowCenterIndex(n, 3, 0.5, params) == 3.0);    // -2 samples
+    params.apodShiftUm = 1.0e6f;
+    CHECK(Apodization::windowCenterIndex(n, 3, 0.5, params) == 10.0);   // clamped
+    CHECK(Apodization::windowCenterIndex(n, 3, 0.0, params) == 5.0);    // no spacing
+
+    // Auto placement ignores the grid spacing → bit-identical to the 3-arg
+    // (peak-centred, pre-Manual) entry point.
+    const std::vector<double> signal = {0.0, 1.0, 4.0, 9.0, 4.0, 1.0};
+    params = ApodizationParams();
+    for (ApodizationWindow w : {ApodizationWindow::Gauss, ApodizationWindow::Hann,
+                               ApodizationWindow::NortonBeer}) {
+        std::vector<double> peakCentred = signal;
+        std::vector<double> withSpacing = signal;
+        Apodization::applyWindow(w, peakCentred, params);
+        Apodization::applyWindow(w, withSpacing, params, 0.0103);
+        CHECK(peakCentred == withSpacing);
+    }
+
+    // Manual mode really moves the window (centre (n-1)/2 + 0.5/0.5 = 6 ≠ peak 3).
+    ApodizationParams autoParams;
+    autoParams.apodMode = APOD_MODE_AUTO;
+    params.apodMode = APOD_MODE_MANUAL;
+    params.apodShiftUm = 0.5f;
+    const double autoCenter = Apodization::windowCenterIndex(n, 3, 0.5, autoParams);
+    const double manualCenter = Apodization::windowCenterIndex(n, 3, 0.5, params);
+    CHECK(autoCenter == 3.0);
+    CHECK(manualCenter == 6.0);
+    const auto winAuto = Apodization::createWindow(ApodizationWindow::Hann, n,
+                                                   autoCenter, autoParams);
+    const auto winManual = Apodization::createWindow(ApodizationWindow::Hann, n,
+                                                     manualCenter, params);
+    CHECK(winAuto != winManual);
+
+    std::printf("test22: apodization placement round-trip OK\n");
 }
 
 }  // namespace
@@ -2778,6 +2920,7 @@ int main() {
     test19_t100FullResInteractive();
     test20_experimentReferencePolicy();
     test21_drawTimeDecimation();
+    test22_apodizationPlacement();
     std::printf("fts_session_roundtrip: all %d checks passed\n", g_checks);
     return 0;
 }

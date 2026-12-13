@@ -21,6 +21,8 @@ bool ParamFingerprint::operator==(const ParamFingerprint& o) const {
            apodParams.hammingAlpha == o.apodParams.hammingAlpha &&
            apodParams.kaiserBeta == o.apodParams.kaiserBeta &&
            apodParams.rectAsymMode == o.apodParams.rectAsymMode &&
+           apodParams.apodMode == o.apodParams.apodMode &&
+           apodParams.apodShiftUm == o.apodParams.apodShiftUm &&
            xMethod == o.xMethod && prominence == o.prominence &&
            axisIsCorrected == o.axisIsCorrected && hasPrecomputed == o.hasPrecomputed;
 }
@@ -51,6 +53,8 @@ size_t ParamFingerprint::hash() const {
     h = combine(h, toBits(apodParams.hammingAlpha));
     h = combine(h, toBits(apodParams.kaiserBeta));
     h = combine(h, toBits(apodParams.rectAsymMode));
+    h = combine(h, toBits(apodParams.apodMode));
+    h = combine(h, toBits(apodParams.apodShiftUm));
     h = combine(h, toBits(xMethod));
     h = combine(h, toBits(prominence));
     h = combine(h, toBits(axisIsCorrected));

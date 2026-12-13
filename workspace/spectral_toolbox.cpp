@@ -421,8 +421,12 @@ SpectralToolbox::ProcessedSpectrum SpectralToolbox::processSpectrum(
     double mean = std::accumulate(uniformY.begin(), uniformY.end(), 0.0) / static_cast<double>(n);
     for (double& y : uniformY) y -= mean;
 
-    // 4.5 Apodization
-    Apodization::applyWindow(apodizationWindow, uniformY, apodizationParams);
+    // 4.5 Apodization. The uniform grid is linspace(0, maxOPD, n, endpoint),
+    // so one sample step is maxOPD/(n-1) um — the reference a Manual-mode
+    // window shift is converted with (Auto mode ignores it).
+    const double apodDeltaUm = (n > 1) ? maxOPD / static_cast<double>(n - 1) : 0.0;
+    Apodization::applyWindow(apodizationWindow, uniformY, apodizationParams,
+                             apodDeltaUm);
 
     // 5. Zero pad: N = n*(K+1)
     const std::size_t N = n * (static_cast<std::size_t>(K) + 1);
@@ -504,7 +508,12 @@ SpectralToolbox::ProcessedSpectrum SpectralToolbox::processSpectrumFromCorrected
     double mean = std::accumulate(uniformY.begin(), uniformY.end(), 0.0) / static_cast<double>(n);
     for (double& y : uniformY) y -= mean;
 
-    Apodization::applyWindow(apodizationWindow, uniformY, apodizationParams);
+    // Apodization. The resampled grid here is the same uniform grid as in
+    // processSpectrum: linspace(0, maxOPD, n, endpoint) um, so the OPD step per
+    // sample is maxOPD/(n-1) um (Manual-mode shift reference; Auto ignores it).
+    const double apodDeltaUm = (n > 1) ? maxOPD / static_cast<double>(n - 1) : 0.0;
+    Apodization::applyWindow(apodizationWindow, uniformY, apodizationParams,
+                             apodDeltaUm);
 
     const std::size_t N = n * (static_cast<std::size_t>(K) + 1);
     std::vector<double> padded(N, 0.0);

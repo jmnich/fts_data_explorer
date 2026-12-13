@@ -14,6 +14,7 @@
 #include "apodization.h"
 #include "spectral_plot.h"
 #include "spectral_toolbox.h"
+#include "range_cache.h"
 
 // Forward declaration to avoid circular dependency
 class AppState;
@@ -55,6 +56,19 @@ public:
     // resolution — decimation only ever touches these frame-local buffers.
     std::map<std::string, std::vector<double>> spectrumDisplay_;
     DecimationCacheSet spectrumDecimate_;
+    // Rebuild key of one file's display buffer (see DisplayBufferKey in
+    // panels/range_cache.h): the buffer is rebuilt ONLY when the spectrum
+    // content or a display selector changes, so plain hover/pan frames reuse
+    // it — and because the buffer is untouched, its displayFingerprint stamp
+    // stays stable and the decimation cache hits instead of re-decimating.
+    std::map<std::string, DisplayBufferKey> spectrumDisplayKeys_;
+    // Per-file cached ranges (RangeCacheEntry, see panels/range_cache.h):
+    // the raw full-resolution max (the normalize factor the tracking cursor
+    // applies per hovered point) and the display-space (min,max) the Y-axis
+    // supplier needs. Both used to be full max_element / per-point scans on
+    // every hover frame.
+    std::map<std::string, RangeCacheEntry> spectrumFullRange_;
+    std::map<std::string, RangeCacheEntry> spectrumDisplayRange_;
     std::map<std::string, PrimaryFingerprint> lastPrimaryPrints;
     // Per-file rejection reason (non-monotonic axis, degenerate input). The
     // empty caches + stamps are still recorded so the dirty check does not
@@ -77,18 +91,32 @@ public:
 
     // Apodization
     int apodizationSelector; // index into Apodization::getWindowNames()
-    ApodizationParams apodizationParams; // per-window parameters (sigma, rect width)
+    ApodizationParams apodizationParams; // per-window parameters (sigma, rect width,
+                                         // placement mode apodMode + apodShiftUm)
+    // Manual-shift display value in the CURRENT X-axis unit — persists across
+    // frames while the slider/textbox is active (a per-frame local would be
+    // resynced from apodShiftUm and the slider would snap back on release).
+    float apodShiftDisp = 0.0f;
+    // While the shift slider/textbox is being dragged, the interferogram overlay
+    // uses this live (converted) um value so the window redraws live; the stored
+    // apodShiftUm (and the spectrum recompute) change only on release.
+    bool apodShiftLive = false;
+    float apodShiftLiveUm = 0.0f;
+
+    // One spectrum-computation fingerprint:
+    // {K, refLaser, apodSelector, activeParam, rectAsymMode, xMethod,
+    //  prominence, reserved, apodMode, apodShiftUm}.
+    static constexpr std::size_t kParamFingerprintSize = 10;
 
     // Per-file last-seen spectrum computation parameters (for cache invalidation)
-    // Stored as {K, xUnit, refLaser, apodizationSelector, activeParam}
-    std::map<std::string, std::array<double, 8>> lastSpectrumParams;
+    std::map<std::string, std::array<double, kParamFingerprintSize>> lastSpectrumParams;
 
     // Async spectrum pre-computation (Phase 5)
     struct PendingSpectrum {
         std::future<SpectralToolbox::ProcessedSpectrum> future;
         std::string fileId;
         PrimaryFingerprint primaryPrint;  // captured at submit; stamps lastPrimaryPrints on completion
-        std::array<double, 8> params;         // fingerprint captured at submit time
+        std::array<double, kParamFingerprintSize> params;   // fingerprint captured at submit time
     };
     std::vector<PendingSpectrum> pendingSpectra_;
     
@@ -106,6 +134,19 @@ public:
     // Evict display buffers / decimation caches whose spectrum cache is gone.
     void pruneDisplayCaches();
 
+    // Raw (full-resolution) maximum of one cached spectrum — the normalize
+    // factor. Cached per fileId: O(1) while the data is unchanged.
+    double spectrumRawMax(const std::string& fileId,
+                          const std::vector<double>& spec);
+
+    // Display-space (min,max) of one cached spectrum for the Y-axis supplier
+    // (dB / normalize / V→W are monotonic, so the extremes are the extremes of
+    // the transform). Cached per fileId on (pointer, size, selector bits,
+    // content stamp); returns false for an empty spectrum.
+    bool spectrumDisplayRange(const std::string& fileId,
+                              const std::vector<double>& spec,
+                              double& lo, double& hi);
+
     // Check if spectrum needs recalculation for a specific file
     bool isSpectrumDirty(const std::string& fileId, const std::vector<double>& primaryDetector);
     
@@ -116,7 +157,7 @@ public:
     // isSpectrumDirty compares against. Captured at submit time into
     // PendingSpectrum::params and written back at poll time so a param
     // change mid-compute cannot stamp the stale result as fresh.
-    std::array<double, 8> currentSpectrumParams() const;
+    std::array<double, kParamFingerprintSize> currentSpectrumParams() const;
 
     // Compute spectrum for a file and store in cache. Uses current spectrum panel
     // settings (K, xUnit, refLaser, apodization, xCorrectionMethod, etc.).

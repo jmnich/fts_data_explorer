@@ -183,15 +183,32 @@ std::vector<const char*> Apodization::getWindowNames() {
     return { "Rectangular", "Gauss", "Triangular", "Norton-Beer", "Dolph-Chebyshev", "Hamming", "Blackman-Harris", "Hann", "Happ-Genzel", "Kaiser" };
 }
 
+double Apodization::windowCenterIndex(std::size_t n, std::size_t peakIdx,
+                                      double deltaUm, const ApodizationParams& p) {
+    if (n == 0) return 0.0;
+    // Auto: the historical placement — exactly the detected peak.
+    if (p.apodMode != APOD_MODE_MANUAL) return static_cast<double>(peakIdx);
+
+    // Manual: literal centre of the X axis, shifted by an absolute OPD offset.
+    const double center = (static_cast<double>(n) - 1.0) / 2.0;
+    if (!(deltaUm > 0.0)) return center;   // OPD per sample unknown → shift not applicable
+    const double shifted = center + static_cast<double>(p.apodShiftUm) / deltaUm;
+    return std::clamp(shifted, 0.0, static_cast<double>(n - 1));
+}
+
 std::vector<double> Apodization::createWindow(ApodizationWindow w,
                                               std::size_t n,
-                                              std::size_t peakIdx,
+                                              double centerIdx,
                                               const ApodizationParams& p) {
     std::vector<double> window(n, 0.0);
     if (n == 0) return window;
 
-    const double pIdx = static_cast<double>(peakIdx);
     const double nLast = static_cast<double>(n - 1);
+    // Clamped fractional centre. Auto mode passes the integral peak index, so
+    // both forms below reproduce the historical values bit-exactly.
+    const double pIdx = std::clamp(centerIdx, 0.0, nLast);
+    // Sample the two-half windows are stitched at (nearest sample to centre).
+    const std::size_t peakIdx = static_cast<std::size_t>(std::lround(pIdx));
 
     switch (w) {
         case ApodizationWindow::Rectangular: {
@@ -238,7 +255,7 @@ std::vector<double> Apodization::createWindow(ApodizationWindow w,
             const double invRight = (nLast > pIdx) ? (1.0 / (nLast - pIdx)) : 0.0;
             for (std::size_t i = 0; i < n; ++i) {
                 const double di = static_cast<double>(i);
-                if (i <= peakIdx) {
+                if (di <= pIdx) {
                     window[i] = di * invLeft;
                 } else {
                     window[i] = (nLast - di) * invRight;
@@ -427,12 +444,23 @@ std::vector<double> Apodization::createWindow(ApodizationWindow w,
 void Apodization::applyWindow(ApodizationWindow w,
                               std::vector<double>& signal,
                               const ApodizationParams& p) {
+    // Compatibility overload: no grid spacing available, so the shift cannot
+    // be converted to samples (Manual mode falls back to the unshifted centre,
+    // Auto mode is unaffected).
+    applyWindow(w, signal, p, 0.0);
+}
+
+void Apodization::applyWindow(ApodizationWindow w,
+                              std::vector<double>& signal,
+                              const ApodizationParams& p,
+                              double deltaUm) {
     if (signal.empty()) return;
 
     auto maxIt = std::max_element(signal.begin(), signal.end());
     const std::size_t peakIdx = static_cast<std::size_t>(maxIt - signal.begin());
 
-    const auto window = createWindow(w, signal.size(), peakIdx, p);
+    const double centerIdx = windowCenterIndex(signal.size(), peakIdx, deltaUm, p);
+    const auto window = createWindow(w, signal.size(), centerIdx, p);
 
     for (std::size_t i = 0; i < signal.size(); ++i) {
         signal[i] *= window[i];

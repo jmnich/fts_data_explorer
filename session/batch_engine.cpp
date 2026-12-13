@@ -26,6 +26,11 @@ void finishDatasetFor(AppState& s, bool ok);   // single terminal path (defined 
 nlohmann::json batchApodizationJson(const Recipe& r) {
     nlohmann::json j;
     j["window"] = batch_recipe_detail::windowName(r.apodWindow);
+    // Window placement: Auto (peak-centered) / Manual (axis midpoint + shift).
+    // Window-independent, so it is emitted for every window — same keys as
+    // makeApodizationJson / workspace.json ("mode", "shiftUm").
+    j["mode"] = batch_recipe_detail::apodModeName(r.apodParams.apodMode);
+    j["shiftUm"] = r.apodParams.apodShiftUm;
     j["gaussSigma"] = r.apodParams.gaussSigma;
     j["rectWidth"] = r.apodParams.rectWidth;
     j["rectAsymMode"] = r.apodParams.rectAsymMode;

@@ -58,6 +58,13 @@ void AverageSpectrum::reset() {
     calcCommonX.clear();
     calcNumBins = 0;
     calcValidFiles = 0;
+    // Draw-time state follows the (now empty) average: drop the cached ranges
+    // and the display rebuild key so nothing survives the reset.
+    displayBuf_.clear();
+    displayKey_ = DisplayBufferKey();
+    fullRange_.invalidate();
+    displayRange_.invalidate();
+    decimateCache_ = MinMaxDecimateCache();
     plot.reset();
 }
 
@@ -114,8 +121,11 @@ void AverageSpectrum::renderAverageContents(bool showTrackingCursor) {
         if (appState->active->spectrum.detectorSensitivity > 0.0f)
             return toDisplay(v);
         if (cachedAverageY.empty()) return 0.0;
-        double maxVal = *std::max_element(cachedAverageY.begin(), cachedAverageY.end());
-        return normalizeValue(v, maxVal, plot.yScaleSelector);
+        // Cached raw max (fullRange_) — the old max_element rescanned the whole
+        // average per call, and the tracking cursor calls this per hovered
+        // point, so hovering over a full-resolution curve was O(n) per point.
+        if (!fullRange_.resolve(cachedAverageY)) return 0.0;
+        return normalizeValue(v, fullRange_.hi, plot.yScaleSelector);
     };
 
     SpectralPlotFrame f;
@@ -155,20 +165,30 @@ void AverageSpectrum::renderAverageContents(bool showTrackingCursor) {
     f.onViewChanged = [this]() { appState->requestViewChangeRedraw(); };
     f.yDataRange = [this, &toDisplayValue](double& y0, double& y1) -> bool {
         if (cachedAverageY.empty()) return false;
-        // Hoist max_element out of the per-point loop (C2): calling
-        // toDisplayValue per point re-scanned the whole buffer each point
-        // (O(n²) on the autoscale frame).
+        // Cached display-space (min,max) — the max_element + per-point scan
+        // this replaces ran over the whole full-resolution average on every
+        // setupAxes call (every autoscale / tick frame). displayRange_ is keyed
+        // on the source pointer/size, the y-scale + sensitivity bits and an
+        // O(1) content stamp, so an unchanged frame is O(1).
         const bool normalize = appState->active->spectrum.detectorSensitivity <= 0.0f;
-        const double maxVal = normalize
-            ? *std::max_element(cachedAverageY.begin(), cachedAverageY.end()) : 0.0;
-        y0 = std::numeric_limits<double>::max();
-        y1 = std::numeric_limits<double>::lowest();
-        for (double v : cachedAverageY) {
-            double d = normalize ? normalizeValue(v, maxVal, plot.yScaleSelector)
-                                 : toDisplayValue(v);
-            y0 = std::min(y0, d);
-            y1 = std::max(y1, d);
+        const int ys = plot.yScaleSelector;
+        const long bits = static_cast<long>(ys) * 2 + (normalize ? 0 : 1);
+        bool ok = false;
+        if (normalize) {
+            if (!fullRange_.resolve(cachedAverageY)) return false;
+            const double maxVal = fullRange_.hi;
+            ok = displayRange_.resolve(cachedAverageY, bits, [maxVal, ys](double v) {
+                return normalizeValue(v, maxVal, ys);
+            });
+        } else {
+            ok = displayRange_.resolve(cachedAverageY, bits,
+                                       [&toDisplayValue](double v) {
+                                           return toDisplayValue(v);
+                                       });
         }
+        if (!ok) return false;
+        y0 = displayRange_.lo;
+        y1 = displayRange_.hi;
         return true;
     };
 
@@ -234,18 +254,25 @@ void AverageSpectrum::renderAverageContents(bool showTrackingCursor) {
         {
             // Display buffer (dB / normalize) is draw-time only; cachedAverageY
             // stays full resolution. Both transforms are monotonic, so the
-            // min/max envelope is preserved by the decimation.
-            displayBuf_.resize(cachedAverageY.size());
-            if (appState->active->spectrum.detectorSensitivity > 0.0f) {
-                for (size_t i = 0; i < cachedAverageY.size(); ++i)
-                    displayBuf_[i] = toDisplay(cachedAverageY[i]);
-            } else {
-                std::copy(cachedAverageY.begin(), cachedAverageY.end(), displayBuf_.begin());
-                normalizeBuffer(displayBuf_, cachedAverageY, plot.yScaleSelector);
+            // min/max envelope is preserved by the decimation. Rebuilt only
+            // when the average or a display selector changed (displayKey_), so
+            // an unchanged frame reuses the buffer — and its decimation stamp
+            // stays stable, which is what makes the decimation cache hit.
+            const float sensitivity = appState->active->spectrum.detectorSensitivity;
+            if (displayKey_.stale(cachedAverageY, plot.yScaleSelector, sensitivity)) {
+                displayKey_.update(cachedAverageY, plot.yScaleSelector, sensitivity);
+                displayBuf_.resize(cachedAverageY.size());
+                if (sensitivity > 0.0f) {
+                    for (size_t i = 0; i < cachedAverageY.size(); ++i)
+                        displayBuf_[i] = toDisplay(cachedAverageY[i]);
+                } else {
+                    std::copy(cachedAverageY.begin(), cachedAverageY.end(), displayBuf_.begin());
+                    normalizeBuffer(displayBuf_, cachedAverageY, plot.yScaleSelector);
+                }
             }
             const long stamp = displayFingerprint(
                 displayBuf_, plot.yScaleSelector * 2 +
-                    (appState->active->spectrum.detectorSensitivity > 0.0f ? 1 : 0));
+                    (sensitivity > 0.0f ? 1 : 0));
             const DecimatedCurve curve = decimatePlotCurve(
                 cachedAverageX, displayBuf_, stamp, decimateCache_);
 

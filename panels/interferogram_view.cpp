@@ -19,6 +19,46 @@
 
 namespace {
 
+// Hilbert (corrected) OPD axis in um of the first selected file, or nullptr
+// when the file has no cached axis. Only meaningful in OPD X mode.
+const std::vector<double>* hilbertXOfPrimary(const AppState& app) {
+    if (app.active == nullptr || app.active->selectedFilenames.empty()) return nullptr;
+    auto it = app.active->hilbertXCache.find(app.active->selectedFilenames[0]);
+    if (it == app.active->hilbertXCache.end() || it->second.empty()) return nullptr;
+    return &it->second;
+}
+
+// OPD (um) covered by ONE window sample — the factor that converts the Manual
+// apodization shift into samples for the overlay:
+//  - OPD X mode: the spacing of the displayed OPD axis (hilbX, um) times the
+//    overlay's index ratio (window sample j is drawn at hilbX index j*ratio).
+//  - sample-number X mode: the round-trip OPD per sample, refLaser/2 um
+//    (refLaserTextbox is in um).
+// A missing/absent axis falls back to the sample-number convention.
+double overlayDeltaUm(std::size_t apodN, const AppState& app,
+                      const std::vector<double>* hilbX) {
+    if (app.active == nullptr) return 0.0;
+    const double refLaserUm = static_cast<double>(app.active->spectrum.refLaserTextbox);
+    const double nominalPerSample = (refLaserUm > 0.0) ? refLaserUm / 2.0 : 0.0;
+    if (app.active->xAxisBase != 1 || hilbX == nullptr || hilbX->size() < 2 || apodN == 0) {
+        // Sample-num mode: use the cached corrected axis (um) when present —
+        // its spacing is the true um-per-sample (the reference fringe spacing,
+        // not a nominal refLaser/2); fall back to the nominal value only when
+        // no axis has been built yet.
+        if (!app.active->selectedFilenames.empty()) {
+            auto it = app.active->hilbertXCache.find(app.active->selectedFilenames.front());
+            if (it != app.active->hilbertXCache.end() && it->second.size() >= 2)
+                return (it->second.back() - it->second.front()) /
+                       static_cast<double>(it->second.size() - 1);
+        }
+        return nominalPerSample;
+    }
+    const double spacing = (hilbX->back() - hilbX->front()) /
+                           static_cast<double>(hilbX->size() - 1);
+    const double ratio = static_cast<double>(hilbX->size()) / static_cast<double>(apodN);
+    return spacing * ratio;
+}
+
 // Full-res peak index (raw primary if available, else loaded), cached per
 // fileId — replaces the per-frame std::max_element over every file's raw
 // detector. Keyed on the source vector sizes (content is immutable once
@@ -58,12 +98,129 @@ void pruneUnselectedIfgCaches(WorkspaceSession& ws) {
     }
 }
 
+// True when two apodization parameter sets build the same window: every field
+// Apodization::createWindow / windowCenterIndex reads (shape parameters, the
+// Rectangular symmetry mode and the placement pair mode + absolute shift).
+bool sameApodParams(const ApodizationParams& a, const ApodizationParams& b) {
+    return a.gaussSigma == b.gaussSigma && a.rectWidth == b.rectWidth &&
+           a.nortonBeerFwhm == b.nortonBeerFwhm &&
+           a.dolphChebyshevAt == b.dolphChebyshevAt &&
+           a.hammingAlpha == b.hammingAlpha && a.kaiserBeta == b.kaiserBeta &&
+           a.rectAsymMode == b.rectAsymMode && a.apodMode == b.apodMode &&
+           a.apodShiftUm == b.apodShiftUm;
+}
+
+// Apodization parameters AS the overlay draws them: the stored shift is
+// replaced by the live slider value while the shift widget is being dragged
+// (Spectrum::apodShiftLive), so the key below tracks every drag frame while
+// leaving the stored value — and the spectrum recompute — untouched.
+ApodizationParams overlayApodParams(const AppState& app) {
+    ApodizationParams params = app.active->spectrum.apodizationParams;
+    if (app.active->spectrum.apodShiftLive)
+        params.apodShiftUm = app.active->spectrum.apodShiftLiveUm;
+    return params;
+}
+
+/// Overlay X ramp: window sample j is drawn at the plot position of DATA
+/// sample j, shifted by the SAME "Zero at" offset the plot X arrays use (Start
+/// 0, Mid (n-1)/2 or (front+back)/2, Max the peak). O(n) — it only runs when
+/// the overlay key changes (see ensureApodOverlay).
+void fillApodOverlayX(const AppState& app, const std::vector<double>* hilbX,
+                      double zeroOffset, std::size_t samples,
+                      std::vector<double>& outX) {
+    outX.resize(samples);
+    const bool opdX = app.active->xAxisBase == 1 && hilbX != nullptr &&
+                      !hilbX->empty();
+    if (opdX) {
+        const double ratio = static_cast<double>(hilbX->size()) /
+            static_cast<double>(app.active->loadedData[0].primaryDetector.size());
+        for (std::size_t j = 0; j < samples; j++) {
+            std::size_t idx = static_cast<std::size_t>(j * ratio);
+            if (idx >= hilbX->size()) idx = hilbX->size() - 1;
+            outX[j] = (*hilbX)[idx] - zeroOffset;
+        }
+    } else {
+        // Sample-num X (the offset is 0 in the Start anchor, so this stays the
+        // historical plain index ramp).
+        for (std::size_t j = 0; j < samples; j++)
+            outX[j] = static_cast<double>(j) - zeroOffset;
+    }
+}
+
+/// (Re)build the apodization-window overlay when its key changed.
+///
+/// Everything here is O(n) — createWindow, the two data scans (peak index and
+/// maximum amplitude) and the overlay X ramp — and the old code rebuilt all of
+/// it (plus a per-frame-local decimation call that could never hit) on EVERY
+/// frame. Cached in WorkspaceSession::IfgApodOverlayEntry, keyed on the data
+/// pointer/size/content stamp, the full apodization setting (including the
+/// live drag value), the "Zero at" anchor, the X-axis mode, the plotted-X
+/// offset and the corrected OPD axis the overlay maps onto.
+/// `zeroOffset` is the O(1) "Zero at" offset the plot X arrays use.
+void ensureApodOverlay(const AppState& app, double zeroOffset) {
+    WorkspaceSession& ws = *app.active;
+    const std::vector<double>& primary = ws.loadedData[0].primaryDetector;
+    const std::vector<double>* hilbX = hilbertXOfPrimary(app);
+    const ApodizationParams params = overlayApodParams(app);
+    const auto window = static_cast<ApodizationWindow>(ws.spectrum.apodizationSelector);
+    const bool hasHilb = hilbX != nullptr;
+    const size_t hilbSize = hasHilb ? hilbX->size() : 0;
+    const double* hilbSrc = hasHilb ? hilbX->data() : nullptr;
+    const float refLaserUm = ws.spectrum.refLaserTextbox;
+    const long stamp = displayFingerprint(primary);
+
+    WorkspaceSession::IfgApodOverlayEntry& e = ws.ifgApodOverlay;
+    const bool reusable = e.src == primary.data() && e.srcSize == primary.size() &&
+        e.srcStamp == stamp && e.window == window &&
+        sameApodParams(e.params, params) && e.zeroAt == ws.zeroAt &&
+        e.axisBase == ws.xAxisBase && e.zeroOffset == zeroOffset &&
+        e.hasHilb == hasHilb && e.hilbSize == hilbSize &&
+        e.hilbSrc == hilbSrc && e.refLaserUm == refLaserUm;
+    if (reusable) return;
+
+    e.src = primary.data();
+    e.srcSize = primary.size();
+    e.srcStamp = stamp;
+    e.window = window;
+    e.params = params;
+    e.zeroAt = ws.zeroAt;
+    e.axisBase = ws.xAxisBase;
+    e.zeroOffset = zeroOffset;
+    e.hasHilb = hasHilb;
+    e.hilbSize = hilbSize;
+    e.hilbSrc = hilbSrc;
+    e.refLaserUm = refLaserUm;
+
+    const std::size_t n = primary.size();
+    const std::size_t peakIdx = static_cast<std::size_t>(
+        std::max_element(primary.begin(), primary.end()) - primary.begin());
+    const double centerIdx = Apodization::windowCenterIndex(
+        n, peakIdx, overlayDeltaUm(n, app, hilbX), params);
+    e.windowY = Apodization::createWindow(window, n, centerIdx, params);
+    const double scale = *std::max_element(primary.begin(), primary.end());
+    if (scale > 0.0) {
+        for (auto& v : e.windowY) v *= scale;
+    }
+    fillApodOverlayX(app, hilbX, zeroOffset, e.windowY.size(), e.overlayX);
+    e.decimate = MinMaxDecimateCache();
+}
+
 } // namespace
 
 void renderInterferogramPanel() {
         bool isMainWindowFocused = false;
         ImGui::Begin("Interferogram View");
         isMainWindowFocused = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows);
+
+        // Release the cached apodization overlay (two full-length vectors) as
+        // soon as its source data is gone — the workspace-reset path clears
+        // loadedData, so the overlay can never be reused and would otherwise
+        // hold a full-resolution copy of a closed workspace for the session's
+        // lifetime.
+        if ((!appState.active->dataLoaded || appState.active->loadedData.empty()) &&
+            !appState.active->ifgApodOverlay.windowY.empty()) {
+            appState.active->ifgApodOverlay = WorkspaceSession::IfgApodOverlayEntry();
+        }
         
         // Handle ESC key to reset zoom (only when main window is focused)
         if (isMainWindowFocused && appState.active->dataLoaded && ImGui::IsKeyPressed(ImGuiKey_Escape)) {
@@ -87,7 +244,7 @@ void renderInterferogramPanel() {
         if (appState.active->pendingIfgXRestore &&
             (appState.active->forceXAutofit ||
              appState.active->xAxisBase != appState.active->ifgRestoreAxisBase ||
-             appState.active->maxAtZero != appState.active->ifgRestoreMaxAtZero)) {
+             appState.active->zeroAt != appState.active->ifgRestoreZeroAt)) {
             appState.active->pendingIfgXRestore = false;
         }
         
@@ -105,17 +262,58 @@ void renderInterferogramPanel() {
             size_t ref_end =  appState.active->datasetInfo.hasReferenceChannel
                               ? appState.active->loadedData[0].referenceDetector.size()
                               : appState.active->loadedData[0].dataSize();
-            // Compute peak positions for X-axis alignment (from raw data for
-            // OPD accuracy) — cached per fileId (cachedPeakIdx); same source
-            // selection (raw if non-empty, else loaded) as the old per-frame
-            // max_element.
+            // Compute peak positions for the "Max" zero anchor (from raw data
+            // for OPD accuracy) — cached per fileId (cachedPeakIdx); same
+            // source selection (raw if non-empty, else loaded) as the old
+            // per-frame max_element. Start/Mid never need it.
             std::vector<size_t> peakPositions;
-            if (appState.active->maxAtZero) {
+            if (appState.active->zeroAt == WorkspaceSession::kZeroAtMax) {
                 peakPositions.reserve(appState.active->loadedData.size());
                 for (size_t i = 0; i < appState.active->loadedData.size(); i++)
                     peakPositions.push_back(
                         cachedPeakIdx(*appState.active, i, appState.active->selectedFilenames[i]));
             }
+            // ── "Zero at" offset helpers ────────────────────────────────────
+            // The display X of sample j is x(j) - offset, where the offset is
+            //   Start: 0                       (0 at the start of the axis)
+            //   Mid:   (n-1)/2 sample index, or (front+back)/2 of the OPD axis
+            //          — the SAME reference point the Manual apodization window
+            //          centre uses (Apodization::windowCenterIndex)
+            //   Max:   the full-res peak index / its OPD value
+            // Every consumer (plot X cache, autoscale windows, peak markers,
+            // apodization overlay) goes through these two so all of them land
+            // on exactly the same axis.
+            // Sample mode: n is the PRIMARY detector length (the interferogram
+            // length the peak and the Manual window centre are defined on), so
+            // ref and prim traces keep one shared axis.
+            auto sampleZeroOffset = [&](size_t i) -> double {
+                if (appState.active->zeroAt == WorkspaceSession::kZeroAtMax &&
+                    i < peakPositions.size())
+                    return static_cast<double>(peakPositions[i]);
+                if (appState.active->zeroAt == WorkspaceSession::kZeroAtMid &&
+                    i < appState.active->loadedData.size()) {
+                    const auto& d = appState.active->loadedData[i];
+                    // Primary length unless it is empty (reference-only record).
+                    const double n = static_cast<double>(d.primaryDetector.empty()
+                        ? d.referenceDetector.size() : d.primaryDetector.size());
+                    return (n > 0.0) ? (n - 1.0) * 0.5 : 0.0;
+                }
+                return 0.0;
+            };
+            // True when the axis is shifted at all (Mid or Max) — the Start
+            // case keeps the historical 0 .. n-1 window on both branches.
+            const bool zeroShift =
+                (appState.active->zeroAt != WorkspaceSession::kZeroAtStart);
+            // OPD mode: offset in the hilbert (corrected) OPD axis of file i.
+            auto opdZeroOffset = [&](size_t i, const std::vector<double>& hx) -> double {
+                if (hx.empty()) return 0.0;
+                if (appState.active->zeroAt == WorkspaceSession::kZeroAtMax &&
+                    i < peakPositions.size() && peakPositions[i] < hx.size())
+                    return hx[peakPositions[i]];
+                if (appState.active->zeroAt == WorkspaceSession::kZeroAtMid)
+                    return 0.5 * (hx.front() + hx.back());
+                return 0.0;
+            };
             // Cached plotted-X accessor: returns file i's ref/prim X arrays
             // under the current axis conventions, rebuilding once per (file,
             // convention) change — the old code rebuilt both arrays for both
@@ -133,11 +331,12 @@ void renderInterferogramPanel() {
                     ? ws.rawDataCache[i].referenceDetector.size() : 0;
                 const size_t rawPrimSize = (i < ws.rawDataCache.size())
                     ? ws.rawDataCache[i].primaryDetector.size() : 0;
-                const size_t peakIdx = ws.maxAtZero ? peakPositions[i] : 0;
+                const size_t peakIdx = (ws.zeroAt == WorkspaceSession::kZeroAtMax)
+                    ? peakPositions[i] : 0;
                 const size_t hilbSize = hasHilb ? hxit->second.size() : 0;
                 if (e.rev == ws.ifgViewRevision &&
                     e.axisBase == ws.xAxisBase &&
-                    e.maxAtZero == ws.maxAtZero &&
+                    e.zeroAt == ws.zeroAt &&
                     e.laserWavelength == ws.hilbertCacheLaserWavelength &&
                     e.correctionMethod == ws.hilbertCacheMethod &&
                     e.prominence == ws.hilbertCacheProminence &&
@@ -153,7 +352,7 @@ void renderInterferogramPanel() {
                 }
                 e.rev = ws.ifgViewRevision;
                 e.axisBase = ws.xAxisBase;
-                e.maxAtZero = ws.maxAtZero;
+                e.zeroAt = ws.zeroAt;
                 e.laserWavelength = ws.hilbertCacheLaserWavelength;
                 e.correctionMethod = ws.hilbertCacheMethod;
                 e.prominence = ws.hilbertCacheProminence;
@@ -175,8 +374,9 @@ void renderInterferogramPanel() {
                     // is plotted (as before — no index fallback).
                     if (hasHilb) {
                         const auto& hilbX = hxit->second;
-                        const bool shift = ws.maxAtZero && peakIdx < hilbX.size();
-                        const double peakHilbX = shift ? hilbX[peakIdx] : 0.0;
+                        // "Zero at" offset on the OPD axis (Start 0 / Mid
+                        // (front+back)/2 / Max the peak's OPD value).
+                        const double zeroOff = opdZeroOffset(i, hilbX);
                         {
                             const auto& refData = ws.loadedData[i].referenceDetector;
                             const size_t n = std::min(ref_end, refData.size());
@@ -185,7 +385,7 @@ void renderInterferogramPanel() {
                             for (size_t j = 0; j < n; j++) {
                                 size_t idx = static_cast<size_t>(j * ratio);
                                 if (idx >= hilbX.size()) idx = hilbX.size() - 1;
-                                e.refX[j] = hilbX[idx] - peakHilbX;
+                                e.refX[j] = hilbX[idx] - zeroOff;
                             }
                         }
                         {
@@ -196,27 +396,27 @@ void renderInterferogramPanel() {
                             for (size_t j = 0; j < n; j++) {
                                 size_t idx = static_cast<size_t>(j * ratio);
                                 if (idx >= hilbX.size()) idx = hilbX.size() - 1;
-                                e.primX[j] = hilbX[idx] - peakHilbX;
+                                e.primX[j] = hilbX[idx] - zeroOff;
                             }
                         }
                     }
                 } else {
                     // Sample-num mode: index X (the old implicit xscale=1
-                    // plot); max at zero shifts by the peak index.
-                    const int peak = ws.maxAtZero ? static_cast<int>(peakPositions[i]) : 0;
+                    // plot) minus the "Zero at" offset (0 / (n-1)/2 / peak).
+                    const double zeroOff = sampleZeroOffset(i);
                     {
                         const auto& refData = ws.loadedData[i].referenceDetector;
                         const size_t n = std::min(ref_end, refData.size());
                         e.refX.resize(n);
                         for (size_t j = 0; j < n; j++)
-                            e.refX[j] = static_cast<double>(static_cast<int>(j) - peak);
+                            e.refX[j] = static_cast<double>(j) - zeroOff;
                     }
                     {
                         const auto& primData = ws.loadedData[i].primaryDetector;
                         const size_t n = std::min(ref_end, primData.size());
                         e.primX.resize(n);
                         for (size_t j = 0; j < n; j++)
-                            e.primX[j] = static_cast<double>(static_cast<int>(j) - peak);
+                            e.primX[j] = static_cast<double>(j) - zeroOff;
                     }
                 }
                 return e;
@@ -348,9 +548,13 @@ void renderInterferogramPanel() {
             }
 
             
-            // Ensure X-axis cache is populated for OPD mode or peak-finding
-            // (runs before subplots regardless of hasRef)
-            if ((appState.active->xAxisBase == 1 || appState.active->xCorrectionMethod == 1) && appState.active->dataLoaded) {
+            // Ensure the corrected X-axis cache is populated whenever data is
+            // loaded (runs before subplots regardless of hasRef). It is needed in
+            // sample-num mode too: the Manual apodization shift slider converts
+            // um <-> samples with this axis's true spacing, and the nominal
+            // refLaser/2 fallback overshoots the real OPD span (out-of-bounds
+            // window centres) whenever samples-per-fringe != 1.
+            if (appState.active->dataLoaded) {
                 if (appState.active->datasetInfo.axisIsCorrected) {
                     for (size_t i = 0; i < appState.active->loadedData.size(); i++) {
                         const std::string& fileId = appState.active->selectedFilenames[i];
@@ -457,7 +661,7 @@ void renderInterferogramPanel() {
                                 if (hxit == appState.active->hilbertXCache.end()) continue;
                                 const auto& hx = hxit->second;
                                 if (!hx.empty()) {
-                                    double off = (appState.active->maxAtZero && i < peakPositions.size() && peakPositions[i] < hx.size()) ? hx[peakPositions[i]] : 0.0;
+                                    double off = opdZeroOffset(i, hx);
                                     xMin = std::min(xMin, hx.front() - off);
                                     xMax = std::max(xMax, hx.back() - off);
                                 }
@@ -469,12 +673,12 @@ void renderInterferogramPanel() {
                                 ImPlot::SetupAxisLimits(ImAxis_X1, xMin, xMax, ImPlotCond_Always);
                             }
                         } else {
-                            if (appState.active->maxAtZero && !peakPositions.empty()) {
+                            if (zeroShift) {
                                 double xMin = std::numeric_limits<double>::max();
                                 double xMax = std::numeric_limits<double>::lowest();
                                 for (size_t i = 0; i < appState.active->loadedData.size(); i++) {
                                     double N = static_cast<double>(appState.active->loadedData[i].referenceDetector.size());
-                                    double off = static_cast<double>(peakPositions[i]);
+                                    double off = sampleZeroOffset(i);
                                     xMin = std::min(xMin, -off);
                                     xMax = std::max(xMax, N - 1.0 - off);
                                 }
@@ -503,16 +707,16 @@ void renderInterferogramPanel() {
                                 auto hxit = appState.active->hilbertXCache.find(appState.active->selectedFilenames[0]);
                                 if (hxit != appState.active->hilbertXCache.end() && !hxit->second.empty()) {
                                     const auto& hx = hxit->second;
-                                    double off = (appState.active->maxAtZero && !peakPositions.empty() && peakPositions[0] < hx.size()) ? hx[peakPositions[0]] : 0.0;
+                                    double off = opdZeroOffset(0, hx);
                                     xMin = hx.front() - off;
                                     xMax = hx.back() - off;
                                 } else {
                                     xMin = 0.0;
                                     xMax = static_cast<double>(appState.active->loadedData[0].referenceDetector.size());
                                 }
-                            } else if (appState.active->maxAtZero && !peakPositions.empty()) {
+                            } else if (zeroShift) {
                                 double N = static_cast<double>(appState.active->loadedData[0].referenceDetector.size());
-                                double off = static_cast<double>(peakPositions[0]);
+                                double off = sampleZeroOffset(0);
                                 xMin = -off;
                                 xMax = N - 1.0 - off;
                             } else {
@@ -574,7 +778,7 @@ void renderInterferogramPanel() {
                             const auto& ref = (i < appState.active->rawDataCache.size() && !appState.active->rawDataCache[i].referenceDetector.empty())
                                 ? appState.active->rawDataCache[i].referenceDetector
                                 : appState.active->loadedData[i].referenceDetector;
-                            int xOffset = (appState.active->maxAtZero && i < peakPositions.size()) ? static_cast<int>(peakPositions[i]) : 0;
+                            const double xOffset = sampleZeroOffset(i);
                             std::vector<double> mx(pit->second.size());
                             std::vector<double> my(pit->second.size());
                             for (size_t j = 0; j < pit->second.size(); j++) {
@@ -716,7 +920,7 @@ void renderInterferogramPanel() {
                                 if (hxit == appState.active->hilbertXCache.end()) continue;
                                 const auto& hx = hxit->second;
                                 if (!hx.empty()) {
-                                    double off = (appState.active->maxAtZero && i < peakPositions.size() && peakPositions[i] < hx.size()) ? hx[peakPositions[i]] : 0.0;
+                                    double off = opdZeroOffset(i, hx);
                                     xMin = std::min(xMin, hx.front() - off);
                                     xMax = std::max(xMax, hx.back() - off);
                                 }
@@ -727,12 +931,12 @@ void renderInterferogramPanel() {
                                 ImPlot::SetupAxisLimits(ImAxis_X1, xMin, xMax, ImPlotCond_Always);
                             }
                         } else {
-                            if (appState.active->maxAtZero && !peakPositions.empty()) {
+                            if (zeroShift) {
                                 double xMin = std::numeric_limits<double>::max();
                                 double xMax = std::numeric_limits<double>::lowest();
                                 for (size_t i = 0; i < appState.active->loadedData.size(); i++) {
                                     double N = static_cast<double>(appState.active->loadedData[i].primaryDetector.size());
-                                    double off = static_cast<double>(peakPositions[i]);
+                                    double off = sampleZeroOffset(i);
                                     xMin = std::min(xMin, -off);
                                     xMax = std::max(xMax, N - 1.0 - off);
                                 }
@@ -757,16 +961,16 @@ void renderInterferogramPanel() {
                                 auto hxit = appState.active->hilbertXCache.find(appState.active->selectedFilenames[0]);
                                 if (hxit != appState.active->hilbertXCache.end() && !hxit->second.empty()) {
                                     const auto& hx = hxit->second;
-                                    double off = (appState.active->maxAtZero && !peakPositions.empty() && peakPositions[0] < hx.size()) ? hx[peakPositions[0]] : 0.0;
+                                    double off = opdZeroOffset(0, hx);
                                     xMin = hx.front() - off;
                                     xMax = hx.back() - off;
                                 } else {
                                     xMin = 0.0;
                                     xMax = static_cast<double>(appState.active->loadedData[0].primaryDetector.size());
                                 }
-                            } else if (appState.active->maxAtZero && !peakPositions.empty()) {
+                            } else if (zeroShift) {
                                 double N = static_cast<double>(appState.active->loadedData[0].primaryDetector.size());
-                                double off = static_cast<double>(peakPositions[0]);
+                                double off = sampleZeroOffset(0);
                                 xMin = -off;
                                 xMax = N - 1.0 - off;
                             } else {
@@ -815,77 +1019,53 @@ void renderInterferogramPanel() {
                         if (appState.active->dataLoaded) {
                             const auto& primDataOverlay = appState.active->loadedData[0].primaryDetector;
                             if (!primDataOverlay.empty()) {
-                                auto w = static_cast<ApodizationWindow>(appState.active->spectrum.apodizationSelector);
-                                auto window = Apodization::createWindow(
-                                    w, primDataOverlay.size(),
-                                    std::max_element(primDataOverlay.begin(), primDataOverlay.end()) - primDataOverlay.begin(),
-                                    appState.active->spectrum.apodizationParams);
-                                double scale = *std::max_element(primDataOverlay.begin(), primDataOverlay.end());
-                                if (scale > 0.0) {
-                                    for (auto& v : window) v *= scale;
-                                }
-                                ImPlotSpec windowSpec;
-                                windowSpec.LineColor = ImVec4(0.0f, 1.0f, 1.0f, 0.5f);
-                                windowSpec.LineWeight = 2.0f;
-                                // Overlay only — never contribute to the Y
-                                // (or X) auto-fit extents (bugfix: with Y
-                                // auto-fit on, the window curve scaled to the
-                                // data maximum pulled the fit off the data).
-                                windowSpec.Flags = ImPlotItemFlags_NoFit;
-                                if (appState.active->xAxisBase == 1 && !appState.active->selectedFilenames.empty()) {
-                                    auto hxit = appState.active->hilbertXCache.find(appState.active->selectedFilenames[0]);
-                                    if (hxit != appState.active->hilbertXCache.end() && !hxit->second.empty()) {
-                                        const auto& hilbX = hxit->second;
-                                        double ratio = static_cast<double>(hilbX.size()) / primDataOverlay.size();
-                                        std::vector<double> overlayX(window.size());
-                                        if (appState.active->maxAtZero && !peakPositions.empty() && peakPositions[0] < hilbX.size()) {
-                                            double peakHilbX = hilbX[peakPositions[0]];
-                                            for (size_t j = 0; j < window.size(); j++) {
-                                                size_t idx = static_cast<size_t>(j * ratio);
-                                                if (idx >= hilbX.size()) idx = hilbX.size() - 1;
-                                                overlayX[j] = hilbX[idx] - peakHilbX;
-                                            }
-                                        } else {
-                                            for (size_t j = 0; j < window.size(); j++) {
-                                                size_t idx = static_cast<size_t>(j * ratio);
-                                                if (idx >= hilbX.size()) idx = hilbX.size() - 1;
-                                                overlayX[j] = hilbX[idx];
-                                            }
-                                        }
-                                        // Draw-time max-min decimation (the window
-                                        // array itself is a per-frame local).
+                                // The window, its data-scaled amplitude and the
+                                // overlay X ramp are cached in the session
+                                // (IfgApodOverlayEntry): createWindow, the two
+                                // data scans and the ramp rebuild only when the
+                                // apodization setting (including the LIVE shift
+                                // drag value), the "Zero at" anchor, the X-axis
+                                // mode or the data changes. A live shift drag
+                                // changes apodShiftLiveUm, which is part of the
+                                // key, so dragging still redraws every frame.
+                                const std::vector<double>* overlayHilbX =
+                                    hilbertXOfPrimary(appState);
+                                const bool overlayOpdX =
+                                    appState.active->xAxisBase == 1 &&
+                                    overlayHilbX != nullptr;
+                                // No corrected OPD axis in OPD mode → nothing is
+                                // plotted (unchanged: there is no index fallback).
+                                const bool overlayDrawable =
+                                    appState.active->xAxisBase != 1 || overlayHilbX != nullptr;
+                                if (overlayDrawable) {
+                                    // "Zero at" offset — the same one the plot X
+                                    // arrays use (Start 0, Mid the axis centre,
+                                    // Max the peak): sample index in sample-num
+                                    // mode, OPD value in OPD mode.
+                                    const double overlayZeroOff = overlayOpdX
+                                        ? opdZeroOffset(0, *overlayHilbX)
+                                        : sampleZeroOffset(0);
+                                    ensureApodOverlay(appState, overlayZeroOff);
+                                    const WorkspaceSession::IfgApodOverlayEntry& overlay =
+                                        appState.active->ifgApodOverlay;
+                                    if (!overlay.overlayX.empty() &&
+                                        overlay.overlayX.size() == overlay.windowY.size()) {
+                                        ImPlotSpec windowSpec;
+                                        windowSpec.LineColor = ImVec4(0.0f, 1.0f, 1.0f, 0.5f);
+                                        windowSpec.LineWeight = 2.0f;
+                                        // Overlay only — never contribute to the Y
+                                        // (or X) auto-fit extents (bugfix: with Y
+                                        // auto-fit on, the window curve scaled to
+                                        // the data maximum pulled the fit off the
+                                        // data).
+                                        windowSpec.Flags = ImPlotItemFlags_NoFit;
                                         const DecimatedCurve curve = decimatePlotCurve(
-                                            overlayX, window, displayFingerprint(window),
-                                            appState.active->ifgApodDecimate);
+                                            overlay.overlayX, overlay.windowY,
+                                            displayFingerprint(overlay.windowY),
+                                            appState.active->ifgApodOverlay.decimate);
                                         ImPlot::PlotLine("##ApodWindow", curve.x, curve.y,
                                                          curve.count, windowSpec);
                                     }
-                                } else if (appState.active->maxAtZero && !peakPositions.empty()) {
-                                    std::vector<double> shiftedX(window.size());
-                                    int peak = static_cast<int>(peakPositions[0]);
-                                    for (size_t j = 0; j < window.size(); j++)
-                                        shiftedX[j] = static_cast<double>(static_cast<int>(j) - peak);
-                                    const DecimatedCurve curve = decimatePlotCurve(
-                                        shiftedX, window, displayFingerprint(window),
-                                        appState.active->ifgApodDecimate);
-                                    ImPlot::PlotLine("##ApodWindow", curve.x, curve.y,
-                                                     curve.count, windowSpec);
-                                } else {
-                                    // Sample-num X: the index ramp is cached in
-                                    // the session (re-allocating a full-length
-                                    // ramp per frame would be pure churn).
-                                    std::vector<double>& indexX =
-                                        appState.active->ifgApodIndexX;
-                                    if (indexX.size() != window.size()) {
-                                        indexX.resize(window.size());
-                                        for (size_t j = 0; j < window.size(); j++)
-                                            indexX[j] = static_cast<double>(j);
-                                    }
-                                    const DecimatedCurve curve = decimatePlotCurve(
-                                        indexX, window, displayFingerprint(window),
-                                        appState.active->ifgApodDecimate);
-                                    ImPlot::PlotLine("##ApodWindow", curve.x, curve.y,
-                                                     curve.count, windowSpec);
                                 }
                             }
                         }
@@ -1040,38 +1220,34 @@ void renderInterferogramConfigPanel() {
             }
             ImGui::PopStyleColor(3);
 
-            // Row 2: Max at zero (off / on)
-            ImGui::Text("Max at zero");
+            // Row 2: Zero at (Start / Mid / Max) — where the X axis puts 0.
+            // Start = start of the axis (historical "off"), Mid = geometric
+            // middle of the axis (the Manual apodization window centre),
+            // Max = the signal maximum (historical "on").
+            ImGui::Text("Zero at");
             ImGui::SameLine();
-            const bool alignOff = !appState.active->maxAtZero;
-            const bool alignOn  =  appState.active->maxAtZero;
-
-            ImGui::PushStyleColor(ImGuiCol_Button,        cfgBtnColors[alignOff ? 1 : 0]);
-            ImGui::PushStyleColor(ImGuiCol_ButtonHovered,  alignOff ? cfgBtnColors[1] : ImGui::GetStyleColorVec4(ImGuiCol_ButtonHovered));
-            ImGui::PushStyleColor(ImGuiCol_ButtonActive,   cfgBtnColors[1]);
-            if (ImGui::Button("off##AlignOff")) {
-                if (appState.active->maxAtZero) {
-                    appState.active->maxAtZero = false;
-                    appState.active->touchIfgView();
-                    appState.active->shouldAutoscale = true;
-                    appState.requestViewChangeRedraw();
-                }
+            {
+                const int zeroAtNow = appState.active->zeroAt;
+                const auto zeroAtButton = [&](const char* label, int value) {
+                    const bool sel = (zeroAtNow == value);
+                    ImGui::PushStyleColor(ImGuiCol_Button,        cfgBtnColors[sel ? 1 : 0]);
+                    ImGui::PushStyleColor(ImGuiCol_ButtonHovered,  sel ? cfgBtnColors[1] : ImGui::GetStyleColorVec4(ImGuiCol_ButtonHovered));
+                    ImGui::PushStyleColor(ImGuiCol_ButtonActive,   cfgBtnColors[1]);
+                    const bool clicked = ImGui::Button(label);
+                    ImGui::PopStyleColor(3);
+                    if (clicked && !sel) {
+                        appState.active->zeroAt = value;
+                        appState.active->touchIfgView();
+                        appState.active->shouldAutoscale = true;
+                        appState.requestViewChangeRedraw();
+                    }
+                };
+                zeroAtButton("Start##ZeroAtStart", WorkspaceSession::kZeroAtStart);
+                ImGui::SameLine(0.0f, 0.0f);
+                zeroAtButton("Mid##ZeroAtMid", WorkspaceSession::kZeroAtMid);
+                ImGui::SameLine(0.0f, 0.0f);
+                zeroAtButton("Max##ZeroAtMax", WorkspaceSession::kZeroAtMax);
             }
-            ImGui::PopStyleColor(3);
-            ImGui::SameLine(0.0f, 0.0f);
-
-            ImGui::PushStyleColor(ImGuiCol_Button,        cfgBtnColors[alignOn ? 1 : 0]);
-            ImGui::PushStyleColor(ImGuiCol_ButtonHovered,  alignOn ? cfgBtnColors[1] : ImGui::GetStyleColorVec4(ImGuiCol_ButtonHovered));
-            ImGui::PushStyleColor(ImGuiCol_ButtonActive,   cfgBtnColors[1]);
-            if (ImGui::Button("on##AlignOn")) {
-                if (!appState.active->maxAtZero) {
-                    appState.active->maxAtZero = true;
-                    appState.active->touchIfgView();
-                    appState.active->shouldAutoscale = true;
-                    appState.requestViewChangeRedraw();
-                }
-            }
-            ImGui::PopStyleColor(3);
 
             // Row 3: Auto-fit Y (off / on)
             ImGui::Text("Auto-fit Y");

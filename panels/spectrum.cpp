@@ -39,6 +39,75 @@ static double normalizeValue(double val, double maxVal, int yScaleSelector) {
         : val / maxVal;
 }
 
+// One file's display buffer (V→W conversion when a sensitivity is set, else
+// max-normalization). Bit-identical to the inline per-frame transform it
+// replaces; the draw loop now calls it only when the file's DisplayKey changed
+// (per-frame O(n) → O(1) on a cache hit, and the buffer's decimation stamp
+// stays stable so the decimation cache hits too).
+static void rebuildDisplayBuffer(std::vector<double>& buf,
+                                 const std::vector<double>& spectrum,
+                                 int yScaleSelector, float detectorSensitivity) {
+    buf.resize(spectrum.size());
+    if (detectorSensitivity > 0.0f) {
+        const double sens = static_cast<double>(detectorSensitivity);
+        for (std::size_t j = 0; j < spectrum.size(); ++j) {
+            const double raw = spectrum[j];
+            buf[j] = (yScaleSelector == kYScaleDb)
+                ? 10.0 * std::log10(std::max(raw / sens, 1e-300))
+                : raw / (sens * 1000.0);
+        }
+    } else {
+        std::copy(spectrum.begin(), spectrum.end(), buf.begin());
+        normalizeBuffer(buf, spectrum, yScaleSelector);
+    }
+}
+
+// Half the OPD span (um) of the loaded data — the symmetric range of the
+// Manual apodization shift. Corrected-axis datasets carry their own OPD axis
+// (stored in metres); for Hilbert-corrected data the literal axis length is
+// (n-1) samples at refLaser/2 um of OPD per sample. Falls back to +/-100 um
+// when no data is loaded or the span is degenerate.
+// True OPD span (um) and um-per-sample of the first selected file, taken from
+// the SAME corrected X axis the spectrum pipeline resamples onto
+// (loadedData.opdAxis for corrected datasets, hilbertXCache otherwise) — NOT
+// from a nominal refLaser/2 per sample: the reference fringe spacing sets the
+// real samples-per-fringe, so a nominal factor can overshoot the axis and let
+// the Manual shift land beyond the interferogram length.
+static void axisSpanUm(const AppState& app, double& spanUm, double& umPerSample) {
+    spanUm = 0.0;
+    umPerSample = 0.0;
+    if (!app.active || !app.active->dataLoaded || app.active->loadedData.empty()) return;
+    const InterferogramData& d = app.active->loadedData.front();
+    const size_t n = d.primaryDetector.size();
+    if (n > 1) {
+        if (!d.opdAxis.empty()) {
+            // The corrected OPD axis is monotonic (workspace_reader's
+            // normalizeDescendingOpdAxis reverses descending axes), so the
+            // span is front/back — the old std::minmax_element over the whole
+            // axis ran on every frame the Manual shift control is visible.
+            spanUm = (d.opdAxis.back() - d.opdAxis.front()) * 1e6;   // m -> um
+        } else if (!app.active->selectedFilenames.empty()) {
+            auto it = app.active->hilbertXCache.find(app.active->selectedFilenames.front());
+            if (it != app.active->hilbertXCache.end() && it->second.size() == n)
+                spanUm = it->second.back() - it->second.front();
+        }
+    }
+    if (spanUm <= 0.0 && n > 1) {
+        // Fallback: nominal round-trip OPD per sample (ref laser in um).
+        spanUm = static_cast<double>(n - 1) * app.active->spectrum.refLaserTextbox * 0.5;
+    }
+    if (spanUm > 0.0 && n > 1)
+        umPerSample = spanUm / static_cast<double>(n - 1);
+}
+
+static float manualShiftHalfSpanUm(const AppState& app) {
+    constexpr float kFallbackUm = 100.0f;
+    double spanUm = 0.0, umPerSample = 0.0;
+    axisSpanUm(app, spanUm, umPerSample);
+    const double half = spanUm * 0.5;
+    return (half > 0.0 && std::isfinite(half)) ? static_cast<float>(half) : kFallbackUm;
+}
+
 Spectrum::Spectrum()
     : appState(nullptr),
       spectrumDirty(true),
@@ -65,7 +134,7 @@ void Spectrum::resetSpectrumWindow() {
     lastSpectrumParams.clear();
 }
 
-std::array<double, 8> Spectrum::currentSpectrumParams() const {
+std::array<double, Spectrum::kParamFingerprintSize> Spectrum::currentSpectrumParams() const {
     double activeParam = 0.0;
     if (apodizationSelector == static_cast<int>(ApodizationWindow::Gauss))
         activeParam = static_cast<double>(apodizationParams.gaussSigma);
@@ -79,6 +148,9 @@ std::array<double, 8> Spectrum::currentSpectrumParams() const {
         activeParam = static_cast<double>(apodizationParams.hammingAlpha);
     else if (apodizationSelector == static_cast<int>(ApodizationWindow::Kaiser))
         activeParam = static_cast<double>(apodizationParams.kaiserBeta);
+    // Slots 8/9 carry the window PLACEMENT (auto/manual + absolute shift in
+    // um): it changes the apodized samples, so it must invalidate like the
+    // window itself (Spectrum::isSpectrumDirty).
     return { static_cast<double>(Kpadding),
              static_cast<double>(refLaserTextbox),
              static_cast<double>(apodizationSelector),
@@ -86,7 +158,9 @@ std::array<double, 8> Spectrum::currentSpectrumParams() const {
              apodizationParams.rectAsymMode ? 1.0 : 0.0,
              static_cast<double>(appState->active->xCorrectionMethod),
              static_cast<double>(appState->active->peakProminenceThreshold),
-             0.0 };
+             0.0,
+             static_cast<double>(apodizationParams.apodMode),
+             static_cast<double>(apodizationParams.apodShiftUm) };
 }
 
 PrimaryFingerprint fingerprintOf(const std::vector<double>& v) {
@@ -113,12 +187,13 @@ bool Spectrum::isSpectrumDirty(const std::string& fileId, const std::vector<doub
     // Only recompute when the file changed (handled above by missing cache).
     if (appState && appState->active->datasetInfo.hasPrecomputedSpectra) return false;
 
-    // Check if processing parameters changed (K, xUnit, refLaser, apodization)
+    // Check if processing parameters changed (K, xUnit, refLaser, apodization
+    // window, and its placement mode/shift — see currentSpectrumParams)
     const auto paramsIt = lastSpectrumParams.find(fileId);
     if (paramsIt == lastSpectrumParams.end()) return true;
     const auto& lp = paramsIt->second;
 
-    if (lp.size() < 8 || lp != currentSpectrumParams()) {
+    if (lp.size() < kParamFingerprintSize || lp != currentSpectrumParams()) {
         return true;
     }
 
@@ -305,6 +380,62 @@ void Spectrum::pruneDisplayCaches() {
             ++it;
     }
     spectrumDecimate_.prune(cachedSpectra);   // same live keys as the buffers
+    // Display rebuild keys + cached ranges follow the same live set.
+    for (auto it = spectrumDisplayKeys_.begin(); it != spectrumDisplayKeys_.end();) {
+        if (cachedSpectra.find(it->first) == cachedSpectra.end())
+            it = spectrumDisplayKeys_.erase(it);
+        else
+            ++it;
+    }
+    for (auto it = spectrumFullRange_.begin(); it != spectrumFullRange_.end();) {
+        if (cachedSpectra.find(it->first) == cachedSpectra.end())
+            it = spectrumFullRange_.erase(it);
+        else
+            ++it;
+    }
+    for (auto it = spectrumDisplayRange_.begin(); it != spectrumDisplayRange_.end();) {
+        if (cachedSpectra.find(it->first) == cachedSpectra.end())
+            it = spectrumDisplayRange_.erase(it);
+        else
+            ++it;
+    }
+}
+
+double Spectrum::spectrumRawMax(const std::string& fileId,
+                                const std::vector<double>& spec) {
+    RangeCacheEntry& entry = spectrumFullRange_[fileId];
+    if (!entry.resolve(spec)) return 0.0;
+    return entry.hi;
+}
+
+bool Spectrum::spectrumDisplayRange(const std::string& fileId,
+                                    const std::vector<double>& spec,
+                                    double& lo, double& hi) {
+    if (spec.empty()) return false;
+    // Same convention as the display-buffer stamp: dB/normalize selector plus
+    // the "sensitivity set" bit (the two transforms are mutually exclusive).
+    const bool vToW = detectorSensitivity > 0.0f;
+    const long bits = static_cast<long>(plot.yScaleSelector) * 2 + (vToW ? 1 : 0);
+    RangeCacheEntry& entry = spectrumDisplayRange_[fileId];
+    const int ys = plot.yScaleSelector;
+    bool ok = false;
+    if (vToW) {
+        const double sens = static_cast<double>(detectorSensitivity);
+        ok = entry.resolve(spec, bits, [sens, ys](double raw) {
+            return (ys == kYScaleDb)
+                ? 10.0 * std::log10(std::max(raw / sens, 1e-300))
+                : raw / (sens * 1000.0);
+        });
+    } else {
+        const double maxVal = spectrumRawMax(fileId, spec);
+        ok = entry.resolve(spec, bits, [maxVal, ys](double v) {
+            return normalizeValue(v, maxVal, ys);
+        });
+    }
+    if (!ok) return false;
+    lo = entry.lo;
+    hi = entry.hi;
+    return true;
 }
 
 void Spectrum::renderSpectrumContents(const std::vector<std::pair<std::string, std::vector<double>>>& primaryDetectors,
@@ -425,29 +556,20 @@ void Spectrum::renderSpectrumContents(const std::vector<std::pair<std::string, s
             }
             return have;
         };
-        f.yDataRange = [this, &primaryDetectors, &toDisplay](double& y0, double& y1) -> bool {
+        f.yDataRange = [this, &primaryDetectors](double& y0, double& y1) -> bool {
             bool have = false;
             for (const auto& entry : primaryDetectors) {
                 auto csIt = cachedSpectra.find(entry.first);
-                if (csIt == cachedSpectra.end() || csIt->second.empty())
+                if (csIt == cachedSpectra.end()) continue;
+                // Cached per-file display-space range (spectrumDisplayRange):
+                // the max_element + per-point normalize scan this replaces ran
+                // over the whole full-resolution spectrum on every refit/tick
+                // frame; the cache makes an unchanged frame O(1) per file.
+                double lo = 0.0, hi = 0.0;
+                if (!spectrumDisplayRange(entry.first, csIt->second, lo, hi))
                     continue;
-                const auto& spec = csIt->second;
-                // Hoist max_element out of the per-point loop (C2): scanning
-                // the whole spectrum per point is O(n²) on the autoscale
-                // frame (~10^10 ops for 100k points).
-                const bool normalize = detectorSensitivity <= 0.0f;
-                const double maxVal = normalize
-                    ? *std::max_element(spec.begin(), spec.end()) : 0.0;
-                for (double v : spec) {
-                    double d;
-                    if (detectorSensitivity > 0.0f) {
-                        d = toDisplay(v);
-                    } else {
-                        d = normalizeValue(v, maxVal, plot.yScaleSelector);
-                    }
-                    if (!have) { y0 = y1 = d; have = true; }
-                    else { y0 = std::min(y0, d); y1 = std::max(y1, d); }
-                }
+                if (!have) { y0 = lo; y1 = hi; have = true; }
+                else { y0 = std::min(y0, lo); y1 = std::max(y1, hi); }
             }
             return have;
         };
@@ -643,18 +765,19 @@ void Spectrum::renderSpectrumContents(const std::vector<std::pair<std::string, s
 
                 plotSpecs[i].LineWeight = 2.0f;
 
-                // Per-file display buffer, rebuilt every frame; the cached
-                // spectra stay full resolution. dB/normalize are monotonic, so
-                // the min/max envelope survives the transform (draw-time
-                // decimation preserves it exactly).
+                // Per-file display buffer, rebuilt only when the spectrum
+                // content or a display selector changed (DisplayKey) — the
+                // cached spectra stay full resolution. dB/normalize are
+                // monotonic, so the min/max envelope survives the transform
+                // (draw-time decimation preserves it exactly).
                 std::vector<double>& plotData = spectrumDisplay_[fileId];
-                plotData.resize(spectrum.size());
-                if (detectorSensitivity > 0.0f) {
-                    for (std::size_t j = 0; j < spectrum.size(); ++j)
-                        plotData[j] = toDisplay(spectrum[j]);
-                } else {
-                    std::copy(spectrum.begin(), spectrum.end(), plotData.begin());
-                    normalizeBuffer(plotData, spectrum, plot.yScaleSelector);
+                DisplayBufferKey& displayKey = spectrumDisplayKeys_[fileId];
+                if (displayKey.stale(spectrum, plot.yScaleSelector,
+                                     detectorSensitivity)) {
+                    displayKey.update(spectrum, plot.yScaleSelector,
+                                      detectorSensitivity);
+                    rebuildDisplayBuffer(plotData, spectrum, plot.yScaleSelector,
+                                         detectorSensitivity);
                 }
                 const long stamp = displayFingerprint(
                     plotData, plot.yScaleSelector * 2 + (detectorSensitivity > 0.0f ? 1 : 0));
@@ -697,7 +820,10 @@ void Spectrum::renderSpectrumContents(const std::vector<std::pair<std::string, s
                      if (detectorSensitivity > 0.0f) {
                          cc.transform = [toDisplay](double v) { return toDisplay(v); };
                      } else {
-                         double maxVal = *std::max_element(specIt->second.begin(), specIt->second.end());
+                         // Cached per-file raw max (spectrumRawMax) — the old
+                         // max_element rescanned the whole full-resolution
+                         // spectrum on every hovered frame.
+                         const double maxVal = spectrumRawMax(fileId, specIt->second);
                          cc.transform = [maxVal, ys](double v) { return normalizeValue(v, maxVal, ys); };
                      }
                      cursorCurves.push_back(std::move(cc));
@@ -796,6 +922,9 @@ void Spectrum::renderPanel(AppState& s) {
                 ImGui::SetTooltip("Zero-pad factor K. Output bins = N*(K+1).\n0 disables padding.");
             }
 
+            ImGui::Separator();
+            ImGui::Spacing();
+
             // Apodization window selector
             ImGui::Text("Apodization");
             ImGui::SameLine();
@@ -886,6 +1015,106 @@ void Spectrum::renderPanel(AppState& s) {
                 }
             }
 
+            // Window placement (IMGUI_GUIDE §12 toggle pair):
+            //   Auto   = halves stitched at the detected peak (historical)
+            //   Manual = X-axis centre + absolute OPD shift
+            ImGui::Text("Window align");
+            {
+                int& apodMode = s.active->spectrum.apodizationParams.apodMode;
+                if (renderToggleButton("Auto##ApodModeAuto", apodMode == APOD_MODE_AUTO) &&
+                    apodMode != APOD_MODE_AUTO) {
+                    apodMode = APOD_MODE_AUTO;
+                    invalidateSpectrumCaches();
+                }
+                ImGui::SameLine(0.0f, 0.0f);
+                if (renderToggleButton("Manual##ApodModeManual", apodMode == APOD_MODE_MANUAL) &&
+                    apodMode != APOD_MODE_MANUAL) {
+                    apodMode = APOD_MODE_MANUAL;
+                    // ONE-SHOT auto-flip of the IFG "Zero at" anchor: entering
+                    // Manual anchors the interferogram at the geometric middle
+                    // of the X axis — the same reference point Manual centres
+                    // the window on. Runs only in this click branch (never on
+                    // load/restore, never per-frame while Manual stays on).
+                    s.active->zeroAt = WorkspaceSession::kZeroAtMid;
+                    s.active->touchIfgView();
+                    s.active->shouldAutoscale = true;
+                    invalidateSpectrumCaches();
+                }
+                if (ImGui::IsItemHovered()) {
+                    ImGui::SetTooltip("Auto: window halves stitched at the detected interferogram peak.\n"
+                                      "Manual: window centred on the middle of the X axis, shifted by the "
+                                      "absolute OPD offset below.");
+                }
+            }
+
+            // Manual placement offset — only when Manual is active (Auto hides
+            // it completely). The value is STORED in um of OPD, but shown and
+            // edited in the CURRENT X-axis unit (samples in Sample-num mode),
+            // converted with the dataset's true um-per-sample so switching
+            // Sample num <-> OPD recalculates the displayed value and the slider
+            // can never push the centre beyond the interferogram length.
+            if (s.active->spectrum.apodizationParams.apodMode == APOD_MODE_MANUAL) {
+                float& shiftUm = s.active->spectrum.apodizationParams.apodShiftUm;
+                float& shiftDisp = s.active->spectrum.apodShiftDisp; // persists while dragging
+                const bool xOpd = (s.active->xAxisBase == 1);
+                double spanUm = 0.0, umPerSample = 0.0;
+                axisSpanUm(s, spanUm, umPerSample);
+                const float halfSpanUm = (spanUm > 0.0)
+                    ? static_cast<float>(spanUm * 0.5) : 100.0f;
+                const bool convOk = (umPerSample > 0.0);
+                const float halfSpan = (xOpd || !convOk)
+                    ? halfSpanUm
+                    : static_cast<float>(halfSpanUm / umPerSample);
+                const ImGuiID sliderId = ImGui::GetID("##ApodShiftUmSlider");
+                const ImGuiID inputId  = ImGui::GetID("##ApodShiftUmInput");
+                const ImGuiID activeId = ImGui::GetActiveID();
+                if (activeId != sliderId && activeId != inputId) {
+                    // Neither widget is being dragged/edited: (re)sync the display
+                    // value from the stored um value in the current X-axis unit.
+                    shiftDisp = (xOpd || !convOk)
+                        ? shiftUm
+                        : static_cast<float>(shiftUm / umPerSample);
+                    shiftDisp = std::clamp(shiftDisp, -halfSpan, halfSpan);
+                }
+
+                ImGui::Text(xOpd ? "Shift [\xC2\xB5" "m]" : "Shift [samples]");
+                const float width = ImGui::GetContentRegionAvail().x;
+                ImGui::SetNextItemWidth(width);
+                ImGui::SliderFloat("##ApodShiftUmSlider", &shiftDisp,
+                                   -halfSpan, halfSpan, "");
+                // Recalc on slider RELEASE only — dragging must not retrigger the
+                // async spectrum recompute on every tick.
+                const bool sliderReleased = ImGui::IsItemDeactivatedAfterEdit();
+                if (ImGui::IsItemHovered()) {
+                    ImGui::SetTooltip("Absolute offset of the window centre from the middle of\n"
+                                      "the X axis (negative = left, positive = right, 0 = dead centre).\n"
+                                      "Shown in the current X-axis unit; stored as OPD in um.");
+                }
+                ImGui::SetNextItemWidth(width);
+                const bool inputEdited =
+                    ImGui::InputFloat("##ApodShiftUmInput", &shiftDisp, 1.0f, 10.0f, "%+.3f");
+                // Live overlay value: while either widget is active, publish the
+                // dragged value (converted to um) for the interferogram window
+                // overlay — the stored apodShiftUm still changes only on release.
+                const bool shiftLive = (activeId == sliderId || activeId == inputId);
+                s.active->spectrum.apodShiftLive = shiftLive;
+                if (shiftLive) {
+                    const float liveUm = (xOpd || !convOk)
+                        ? shiftDisp
+                        : static_cast<float>(shiftDisp * umPerSample);
+                    s.active->spectrum.apodShiftLiveUm =
+                        std::clamp(liveUm, -halfSpanUm, halfSpanUm);
+                }
+                if (sliderReleased || inputEdited || ImGui::IsItemDeactivatedAfterEdit()) {
+                    shiftUm = (xOpd || !convOk)
+                        ? shiftDisp
+                        : static_cast<float>(shiftDisp * umPerSample);
+                    shiftUm = std::clamp(shiftUm, -halfSpanUm, halfSpanUm);
+                    invalidateSpectrumCaches();
+                }
+            }
+
+            ImGui::Spacing();
             if (s.active->datasetInfo.hasPrecomputedSpectra) ImGui::EndDisabled();
 
             ImGui::Separator();

@@ -34,6 +34,7 @@ void SnrSpectrum::reset() {
     calcNumBins = 0;
     calcValidFiles = 0;
     calcStats.clear();
+    yRange_.invalidate();   // cached draw-time range of the (now empty) curve
     plot.reset();
 }
 
@@ -84,10 +85,12 @@ void SnrSpectrum::renderSnrContents(bool showTrackingCursor) {
         return true;
     };
     f.yDataRange = [this](double& y0, double& y1) -> bool {
-        if (cachedSnrY.empty()) return false;
-        auto mmY = std::minmax_element(cachedSnrY.begin(), cachedSnrY.end());
-        y0 = *mmY.first;
-        y1 = *mmY.second;
+        // Cached (min,max) of the full-resolution SNR curve (yRange_): the
+        // std::minmax_element this replaces ran on every setupAxes call, i.e.
+        // on every mouse-move frame. O(1) while the data is unchanged.
+        if (!yRange_.resolve(cachedSnrY)) return false;
+        y0 = yRange_.lo;
+        y1 = yRange_.hi;
         return true;
     };
     f.onXUnitChanged = [this](int fromUnit, int toUnit) {

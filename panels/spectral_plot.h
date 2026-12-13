@@ -21,6 +21,21 @@ enum : int { kXUnitCmInv = 0, kXUnitUm = 1, kXUnitTHz = 2 };
 enum : int { kYScaleLin = 0, kYScaleLog10 = 1, kYScaleDb = 2 };
 enum : int { kYModeAll = 0, kYModeTight = 1, kYModeForce = 2 };
 
+// Shared §12 toggle-button: pushes the 3 button colors per button and pops them
+// again. Returns true exactly on the frame it is clicked. Used by the selector
+// rows in SpectralPlotView and by panel-local toggle pairs (e.g. the Spectrum
+// panel's apodization Auto/Manual switch).
+inline bool renderToggleButton(const char* label, bool selected) {
+    const ImVec4 colActive = ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive);
+    const ImVec4 colInactive(0.22f, 0.22f, 0.22f, 0.7f);
+    ImGui::PushStyleColor(ImGuiCol_Button,        selected ? colActive : colInactive);
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, selected ? colActive : colInactive);
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive,  colActive);
+    const bool clicked = ImGui::Button(label);
+    ImGui::PopStyleColor(3);
+    return clicked;
+}
+
 // ── draw-time max-min decimation (always on, silent) ────────────────────────
 // Every data PlotLine is drawn from a frame-local decimated view of its display
 // buffer: ~4 points per pixel over the VISIBLE X window, recomputed only when
