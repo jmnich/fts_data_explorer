@@ -24,6 +24,7 @@
 #include "hdf/h5_store.h"
 #include "hdf/hdf5_util.h"
 #include "workspace_reader.h"
+#include "batch_engine.h"          // recipeFromWorkspace (recipe capture test)
 #include "panels/panels.h"
 #include "imgui.h"
 #include "implot.h"
@@ -3050,6 +3051,35 @@ void test20_experimentReferencePolicy() {
     std::remove(pathB.c_str());
 }
 
+// Writer -> capture round-trip for a batch recipe: what the view-state writer
+// persists (viewStateJson) must come back out of recipeFromWorkspace as the
+// recipe's trimming window, with the mirrored artifacts intact. Locks the
+// writer, the capture reader and the shared JSON keys
+// (kIfgViewStateKey / kTrimJsonKey) together — change one and this fails.
+void test23_recipeTrimCapture() {
+    std::printf("test23: batch recipe trim capture round-trip...\n");
+
+    WorkspaceSession s;
+    s.key = "recipe-trim-capture";
+    // NON-default ifgTrim (enabled / Max / 60 / 30) + spec_record_0 derivative.
+    populateSession(s, "recipeTrim", "/tmp/fts_recipe_trim.h5");
+
+    // Exactly the shape Save writes. kAppName is file-local to
+    // workspace_reader.cpp, so the application key is spelled out here.
+    s.workspace.workspaceJson = {
+        {"applications", {{"FTS Data Explorer", viewStateJson(s)}}}};
+
+    std::string err;
+    const Recipe r = recipeFromWorkspace(s.workspace, false, false, err);
+    CHECK(err.empty());
+    CHECK(r.trim.enabled == s.ifgTrim.enabled);
+    CHECK(r.trim.center == s.ifgTrim.center);
+    CHECK(r.trim.windowPercent == s.ifgTrim.windowPercent);
+    CHECK(r.trim.asymPercent == s.ifgTrim.asymPercent);
+    CHECK(std::find(r.artifacts.begin(), r.artifacts.end(), "spectra") !=
+          r.artifacts.end());
+}
+
 int main() {
     test1_singleRoundtrip();
     test2_twoSessionsABBA();
@@ -3075,6 +3105,7 @@ int main() {
     test20_experimentReferencePolicy();
     test21_drawTimeDecimation();
     test22_apodizationPlacement();
+    test23_recipeTrimCapture();
     std::printf("fts_session_roundtrip: all %d checks passed\n", g_checks);
     return 0;
 }

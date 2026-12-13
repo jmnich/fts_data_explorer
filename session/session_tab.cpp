@@ -17,6 +17,7 @@
 #include "layout_persistence.h"
 #include "popup_utils.h"
 #include "theme.h"
+#include "workspace_reader.h"   // captureViewState (live-tab recipe capture)
 #include "workspace_session.h"
 #include "wrap_text.h"
 
@@ -1302,6 +1303,25 @@ void SessionTab::renderBatchProgressModal() {
     endModal();
 }
 
+// Capture source for "New recipe from dataset": an OPEN tab's LIVE workspace
+// wins over the on-disk copy — its unsaved edits (notably the interferogram
+// trim, which only reaches workspaceJson through captureViewState) must land in
+// the recipe. captureViewState() refreshes live->workspace.workspaceJson from
+// the CURRENT session fields (exactly what Save writes), then the workspace is
+// copied out (members included). With no open tab for that source the dataset
+// is read from disk as before.
+static Workspace captureRecipeSource(const std::string& multiPath,
+                                     const std::string& datasetId, std::string& err) {
+    err.clear();
+    const std::string srcKey = multiPath + "#" + datasetId;
+    for (const auto& sess : appState.sessions) {
+        if (!sess || sess->key != srcKey) continue;
+        captureViewState(*sess);          // session fields -> workspaceJson
+        return sess->workspace;           // copy
+    }
+    return multiWorkspaceLoadSource(multiPath, datasetId, err);
+}
+
 void SessionTab::renderNewFromDatasetModals() {
     BatchPanelState& b = appState.sessionTab.batch;
     // ── step 1: dataset picker ───────────────────────────────────────────────
@@ -1396,12 +1416,22 @@ void SessionTab::renderNewFromDatasetModals() {
                 bool collision = false;
                 for (const auto& r : b.recipes)
                     if (r.name == name) { collision = true; break; }
+                // Disk-aware: the in-memory list is a snapshot, so a recipe
+                // written by an earlier session would be silently overwritten
+                // (multiWorkspaceRecipeWrite replaces by name).
+                std::vector<std::string> diskNames;
+                std::string lerr;
+                if (multiWorkspaceRecipeList(appState.sessionTab.multiWorkspacePath,
+                                             diskNames, lerr)) {
+                    for (const auto& dn : diskNames)
+                        if (dn == name) { collision = true; break; }
+                }
                 if (collision) {
                     b.importError = "A recipe named \"" + name + "\" already exists.";
                 } else {
                     std::string err;
-                    Workspace ws = multiWorkspaceLoadSource(appState.sessionTab.multiWorkspacePath,
-                                                   b.pickedDatasetId, err);
+                    Workspace ws = captureRecipeSource(
+                        appState.sessionTab.multiWorkspacePath, b.pickedDatasetId, err);
                     if (!err.empty() || ws.format.empty()) {
                         b.importError = "load failed: " + err;
                     } else {
@@ -1412,8 +1442,18 @@ void SessionTab::renderNewFromDatasetModals() {
                         } else {
                             r.name = name;
                             r.comment = b.commentBuffer;
-                            if (multiWorkspaceRecipeWrite(appState.sessionTab.multiWorkspacePath,
-                                                 name, recipeToJson(r), err)) {
+                            // Validate-before-write: a recipe that
+                            // refreshBatchRecipes would skip must never be
+                            // written silently.
+                            const nlohmann::json rj = recipeToJson(r);
+                            std::string verr;
+                            recipeFromJson(rj, verr);
+                            if (!verr.empty()) {
+                                b.importError =
+                                    "internal: recipe failed self-validation: " + verr;
+                            } else if (multiWorkspaceRecipeWrite(
+                                           appState.sessionTab.multiWorkspacePath,
+                                           name, rj, err)) {
                                 refreshBatchRecipes(appState);
                                 b.showNewFromDatasetForm = false;
                                 b.pickedDatasetId.clear();

@@ -302,9 +302,9 @@ nlohmann::json effectiveConfigParams(const nlohmann::json& cfg) {
     // Interferogram trimming changes the samples every spectrum sees, so it
     // belongs in the effective-parameter fingerprint: a trim edit must make
     // MemberSnapshot.effectiveParams differ (spectrumParamsJson emits it too).
-    auto tr = cfg.find("trimming");
+    auto tr = cfg.find(kTrimJsonKey);
     if (tr != cfg.end() && tr->is_object())
-        out["trimming"] = *tr;
+        out[kTrimJsonKey] = *tr;
     return out;
 }
 

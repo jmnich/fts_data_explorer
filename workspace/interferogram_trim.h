@@ -23,6 +23,13 @@
 constexpr int kTrimCenterMid = 0;   ///< geometric middle of the IFG: index (n-1)/2
 constexpr int kTrimCenterMax = 1;   ///< the signal maximum (max_element index)
 
+// ── Shared JSON key spellings ───────────────────────────────────────────────
+// ONE spelling shared by the view-state writer/restore (workspace_reader.cpp),
+// the recipe capture (batch_engine.h) and the @config staleness compare — a
+// typo'd key would silently drop the window from any of those paths.
+constexpr const char* kTrimJsonKey = "trimming";        ///< the trim object's key
+constexpr const char* kIfgViewStateKey = "interferogramView";  ///< parent subtree
+
 /// Persisted trimming settings (one per workspace session).
 struct InterferogramTrim {
     bool  enabled       = false;

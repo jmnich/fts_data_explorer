@@ -64,7 +64,7 @@ nlohmann::json batchSpectrumCfg(const Recipe& r, double datasetRefLaser,
     // SNR, T100, Allan and the mirrored per-file spectra): the calc read path
     // slices the raw data to this window, so a member whose window changed must
     // read as stale (configParamsMatch compares this key).
-    j["trimming"] = trimToJson(r.trim);
+    j[kTrimJsonKey] = trimToJson(r.trim);
     return j;
 }
 
@@ -393,7 +393,7 @@ void finalizeDataset(AppState& s) {
         // key), so the mirrored workspace.json must carry it — otherwise a
         // reopen would compute UNtrimmed spectra while the members were
         // computed trimmed, and every @config would read as stale.
-        vs["interferogramView"]["trimming"] = trimToJson(j.recipe.trim);
+        vs[kIfgViewStateKey][kTrimJsonKey] = trimToJson(j.recipe.trim);
         vs["plotDefaults"]["xCorrectionMethod"] = j.recipe.xCorrectionMethod;
         vs["plotDefaults"]["peakProminence"] = j.recipe.prominenceThreshold;
         // Panel-side state must match the batch-written members:

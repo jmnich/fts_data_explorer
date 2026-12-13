@@ -285,6 +285,40 @@ inline const nlohmann::json* viewSub(const nlohmann::json* vs, const char* sub) 
     return (it != vs->end() && it->is_object()) ? &*it : nullptr;
 }
 
+// Strict reader of a trimming object, shared by BOTH recipe sources: the
+// imported/exported recipe (spectrum.trimming) and the dataset capture
+// (interferogramView.trimming). A wrong TYPE or an unknown center name is an
+// error — a typo would silently move the window, so it must never fall back to
+// the disabled/Mid default. The two percentages are clamped to 0..100 by
+// trimFromJson, which also supplies the defaults for absent keys
+// (disabled / Mid / 100 / 50 = the identity, so pre-trim recipes are unchanged).
+// The messages keep their "spectrum." prefix on every surface: the recipe tests
+// assert on them verbatim, so the prefix is part of the contract.
+inline bool parseTrimStrict(const nlohmann::json& tr, InterferogramTrim& out,
+                            std::string& err) {
+    if (!tr.is_object()) { err = "spectrum.trimming: must be an object"; return false; }
+    auto tv = [&tr](const char* kk) -> const nlohmann::json* {
+        auto it = tr.find(kk);
+        return it != tr.end() ? &*it : nullptr;
+    };
+    const nlohmann::json* en = tv("enabled");
+    if (en && !en->is_boolean()) {
+        err = "spectrum.trimming.enabled: boolean"; return false;
+    }
+    const nlohmann::json* ce = tv("center");
+    if (ce) {
+        const int parsed =
+            ce->is_string() ? trimCenterFromName(ce->get<std::string>()) : -1;
+        if (parsed < 0) {
+            err = "spectrum.trimming.center: \"Mid\" or \"Max\"";
+            if (ce->is_string()) err += " (got \"" + ce->get<std::string>() + "\")";
+            return false;
+        }
+    }
+    out = trimFromJson(tr);
+    return true;
+}
+
 }  // namespace batch_recipe_detail
 
 // Validated JSON -> Recipe (see the schema comment above).
@@ -416,38 +450,13 @@ inline Recipe recipeFromJson(const nlohmann::json& j, std::string& err) {
         }
         const nlohmann::json* pt = sv("prominenceThreshold");
         if (pt && pt->is_number()) r.prominenceThreshold = pt->get<float>();
-        // Interferogram trimming — same validation style as the apodization
-        // placement keys: a wrong TYPE or an unknown center name is an error
-        // (a typo would silently move the window); the two percentages are
-        // clamped to 0..100 by trimFromJson, which also supplies the defaults
-        // for absent keys (disabled / Mid / 100 / 50).
-        const nlohmann::json* tr = sv("trimming");
-        if (tr) {
-            if (!tr->is_object()) {
-                err = "spectrum.trimming: must be an object"; return r;
-            }
-            auto tv = [tr](const char* kk) -> const nlohmann::json* {
-                auto it = tr->find(kk);
-                return it != tr->end() ? &*it : nullptr;
-            };
-            const nlohmann::json* en = tv("enabled");
-            if (en && !en->is_boolean()) {
-                err = "spectrum.trimming.enabled: boolean"; return r;
-            }
-            const nlohmann::json* ce = tv("center");
-            if (ce) {
-                const int parsed = ce->is_string()
-                                       ? trimCenterFromName(ce->get<std::string>())
-                                       : -1;
-                if (parsed < 0) {
-                    err = "spectrum.trimming.center: \"Mid\" or \"Max\"";
-                    if (ce->is_string())
-                        err += " (got \"" + ce->get<std::string>() + "\")";
-                    return r;
-                }
-            }
-            r.trim = trimFromJson(*tr);
-        }
+        // Interferogram trimming — validated by the ONE strict reader that the
+        // dataset capture also uses (parseTrimStrict): a wrong TYPE or an
+        // unknown center name is an error (a typo would silently move the
+        // window), while the percentages clamp to 0..100 and absent keys keep
+        // the identity defaults (disabled / Mid / 100 / 50).
+        const nlohmann::json* tr = sv(kTrimJsonKey);
+        if (tr && !parseTrimStrict(*tr, r.trim, err)) return r;
     }
 
     const nlohmann::json* ov = get("overrides");
@@ -562,7 +571,7 @@ inline nlohmann::json recipeToJson(const Recipe& r) {
     // Interferogram trimming is always emitted (identity = disabled/100%), so
     // an exported recipe states the window it was computed with — same
     // always-emitted rule as the apodization placement keys.
-    spec["trimming"] = trimToJson(r.trim);
+    spec[kTrimJsonKey] = trimToJson(r.trim);
     j["spectrum"] = spec;
 
     nlohmann::json ov;
@@ -699,11 +708,14 @@ inline Recipe recipeFromWorkspace(const Workspace& ws, bool overrideRefLaser,
     }
     // Interferogram trimming is dataset state in workspace.json —
     // applications["FTS Data Explorer"].interferogramView.trimming (the object
-    // the IFG View persists). Absent/invalid keys keep the disabled default.
-    const nlohmann::json* ivs = viewSub(vs, "interferogramView");
+    // the IFG View persists). A PRESENT object is read through the strict
+    // reader, so a malformed one becomes a visible failure (the Session tab
+    // shows `err` as importError) instead of a silent identity window; an
+    // absent key keeps the disabled default (pre-trim workspaces).
+    const nlohmann::json* ivs = viewSub(vs, kIfgViewStateKey);
     if (ivs) {
-        auto trIt = ivs->find("trimming");
-        if (trIt != ivs->end() && trIt->is_object()) r.trim = trimFromJson(*trIt);
+        auto trIt = ivs->find(kTrimJsonKey);
+        if (trIt != ivs->end() && !parseTrimStrict(*trIt, r.trim, err)) return r;
     }
     const nlohmann::json* pd = viewSub(vs, "plotDefaults");
     if (pd) {

@@ -169,7 +169,7 @@ bool cfgNumEqOrAbsent(const nlohmann::json& cfg, const char* key, double value) 
 // stay fresh. Two IDENTITY trims (disabled, or a 100 % window) produce the
 // untrimmed result, so they compare equal (no spurious banner).
 bool trimParamsMatch(const nlohmann::json& cfg, const InterferogramTrim& cur) {
-    auto it = cfg.find("trimming");
+    auto it = cfg.find(kTrimJsonKey);
     const InterferogramTrim saved = (it != cfg.end() && it->is_object())
                                         ? trimFromJson(*it) : InterferogramTrim();
     if (trimIsIdentity(saved) && trimIsIdentity(cur)) return true;
@@ -527,9 +527,9 @@ void applyPanelViewState(WorkspaceSession& ws, const nlohmann::json& vs) {
     // Arm the one-shot latch; the render applies it (the autoscale re-armed by
     // the first data load would otherwise overwrite a flag cleared here).
     {
-        const double lo = viewNestedDouble(vs, "interferogramView", "zoomRange", "min",
+        const double lo = viewNestedDouble(vs, kIfgViewStateKey, "zoomRange", "min",
                                            std::numeric_limits<double>::lowest());
-        const double hi = viewNestedDouble(vs, "interferogramView", "zoomRange", "max",
+        const double hi = viewNestedDouble(vs, kIfgViewStateKey, "zoomRange", "max",
                                            std::numeric_limits<double>::lowest());
         if (lo < hi) {
             ws.last_x_min = lo;
@@ -550,9 +550,9 @@ void applyPanelViewState(WorkspaceSession& ws, const nlohmann::json& vs) {
     // the feature therefore load as DISABLED — never as a stale/trimmed state.
     ws.ifgTrim = InterferogramTrim();
     {
-        auto iv = vs.find("interferogramView");
+        auto iv = vs.find(kIfgViewStateKey);
         if (iv != vs.end() && iv->is_object()) {
-            auto tr = iv->find("trimming");
+            auto tr = iv->find(kTrimJsonKey);
             if (tr != iv->end() && tr->is_object()) ws.ifgTrim = trimFromJson(*tr);
         }
     }
@@ -712,9 +712,9 @@ nlohmann::json viewStateJson(const WorkspaceSession& ws) {
     // that still carry it are read-and-ignored. "trimming" is the calc read
     // window (workspace/interferogram_trim.h) — view state only, the IFG
     // members themselves are never rewritten.
-    j["interferogramView"] = {
+    j[kIfgViewStateKey] = {
         {"zoomRange", {{"min", ws.last_x_min}, {"max", ws.last_x_max}}},
-        {"trimming", trimToJson(ws.ifgTrim)}
+        {kTrimJsonKey, trimToJson(ws.ifgTrim)}
     };
     return j;
 }
@@ -913,7 +913,7 @@ nlohmann::json spectrumParamsJson(const AppState& s) {
                                            s.active->spectrum.apodizationParams);
     // Interferogram trimming: part of the compute inputs, so a trim change
     // flags persisted members stale through configParamsMatch below.
-    j["trimming"] = trimToJson(s.active->ifgTrim);
+    j[kTrimJsonKey] = trimToJson(s.active->ifgTrim);
     return j;
 }
 
