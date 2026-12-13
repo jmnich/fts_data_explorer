@@ -3,7 +3,9 @@
 
 Compiles and runs the standalone C++ assert test for the batch recipe model:
 JSON validation, round-trip identity, built-ins, capture-from-workspace,
-and derivative stripping. The logic is header-only — nothing to link.
+and derivative stripping. The recipe logic is header-only; the interferogram
+trimming (de)serializers (`spectrum.trimming`) live in
+`workspace/interferogram_trim.cpp`, which is linked in the same g++ command.
 
 Second stage: test_apod_center.cpp asserts the apodization PLACEMENT math
 (`Apodization::windowCenterIndex` in workspace/apodization.cpp): Auto keeps the
@@ -26,6 +28,7 @@ REPO_ROOT = HERE.parents[2]
 EXPECTED_SECTIONS = [
     "testRecipeFromJson",
     "testApodPlacement",     # apodization "mode" (Auto/Manual) + "shiftUm"
+    "testTrimWindow",        # interferogram trimming (spectrum.trimming)
     "testRoundTrip",
     "testBuiltins",
     "testRecipeFromWorkspace",
@@ -124,8 +127,11 @@ def main():
         return 3
 
     binary_out = workdir / "test_batch_recipes"
+    # The recipe model is header-only, but spectrum.trimming (de)serialization
+    # lives in the trimming LIBRARY — link it like the app does.
+    trim_lib = REPO_ROOT / "workspace" / "interferogram_trim.cpp"
     cmd = ["g++", "-std=c++17", "-I.", "-Iworkspace", "-Ifftw-3.3.10/api",
-           f"-I{nlohmann}", str(cpp), "-o", str(binary_out)]
+           f"-I{nlohmann}", str(cpp), str(trim_lib), "-o", str(binary_out)]
 
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60,

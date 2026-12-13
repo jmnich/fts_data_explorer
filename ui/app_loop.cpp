@@ -1202,7 +1202,17 @@ static void renderSpectrumViewPanel() {
                             static_cast<double>(appState.active->peakProminenceThreshold),
                             0.0,
                             static_cast<double>(appState.active->spectrum.apodizationParams.apodMode),
-                            static_cast<double>(appState.active->spectrum.apodizationParams.apodShiftUm)
+                            static_cast<double>(appState.active->spectrum.apodizationParams.apodShiftUm),
+                            // Interferogram trimming (slots 10-13, see
+                            // Spectrum::currentSpectrumParams): mirrored here
+                            // so this pre-seeded stamp matches
+                            // isSpectrumDirty's fingerprint. Precomputed
+                            // spectra hold no IFG, so the trim never changes
+                            // their data.
+                            appState.active->ifgTrim.enabled ? 1.0 : 0.0,
+                            static_cast<double>(appState.active->ifgTrim.center),
+                            static_cast<double>(appState.active->ifgTrim.windowPercent),
+                            static_cast<double>(appState.active->ifgTrim.asymPercent)
                         };
                     }
                 }

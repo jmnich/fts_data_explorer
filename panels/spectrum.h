@@ -105,8 +105,13 @@ public:
 
     // One spectrum-computation fingerprint:
     // {K, refLaser, apodSelector, activeParam, rectAsymMode, xMethod,
-    //  prominence, reserved, apodMode, apodShiftUm}.
-    static constexpr std::size_t kParamFingerprintSize = 10;
+    //  prominence, reserved, apodMode, apodShiftUm,
+    //  trimEnabled, trimCenter, trimWindowPercent, trimAsymPercent}.
+    // Slots 10-13 carry the Interferogram trimming (see
+    // workspace/interferogram_trim.h): a DISABLED trim stamps the historical
+    // defaults (0 / kTrimCenterMid / 100 / 50) and the reserved slot 7 stays
+    // 0.0, so the values are exactly what a pre-trim build stamped.
+    static constexpr std::size_t kParamFingerprintSize = 14;
 
     // Per-file last-seen spectrum computation parameters (for cache invalidation)
     std::map<std::string, std::array<double, kParamFingerprintSize>> lastSpectrumParams;

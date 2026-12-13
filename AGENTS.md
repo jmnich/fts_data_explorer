@@ -228,7 +228,7 @@ Format: `<YY>.<MM>.<minor>` from `VERSION` file. `./build_script.sh` shows last 
 
 # Testing
 
-Test data lives in `playground/test_data/` (there is no `example_datasets/`). Visual plot verification is manual. See `playground/README.md` for the demo index. All regression tests live in `test_harness/` (tests 1-21). Converter-dependent tests (test18) need `FTS_CONVERTERS_DIR` pointing at a `fts_data_explorer_converters` checkout; Python tests need h5py/numpy/matplotlib:
+Test data lives in `playground/test_data/` (there is no `example_datasets/`). Visual plot verification is manual. See `playground/README.md` for the demo index. All regression tests live in `test_harness/` (tests 1-23). Converter-dependent tests (test18) need `FTS_CONVERTERS_DIR` pointing at a `fts_data_explorer_converters` checkout; Python tests need h5py/numpy/matplotlib:
 
 - **Headless demos** (converter script invoked directly, then process `-w`): `python3 playground/headless_demo/basic_<name>/demo_<name>.py` (spectrum_hilbert, spectrum_peakfinding, average_spectrum, snr, t100, allan; outputs -> `playground/outputs/`). Batch-artifact outputs (Average/SNR/Allan/T100) are deterministic — the common grid is taken from the first file in natural sort order (`chooseCommonGrid`). Single-spectrum outputs are byte-stable.
 
@@ -238,25 +238,27 @@ Test data lives in `playground/test_data/` (there is no `example_datasets/`). Vi
 drives the real headless binary on real datasets and compares against an
 independent Python reimplementation + frozen golden `.h5` archives. Tests
 11-13 drive the three roundtrip binaries (`fts_hdf_roundtrip`,
-`fts_multi_workspace_roundtrip`, `fts_session_roundtrip`). Tests 14-17 and 21
-compile and run standalone C++ assert tests (batch recipes, HITRAN bands,
-resample grid, text wrapping, max-min decimation; test14 additionally links
-`workspace/apodization.cpp` + the built fftw3 for the apodization placement
-math). Test 18 runs the HDF5
+`fts_multi_workspace_roundtrip`, `fts_session_roundtrip`). Tests 14-17, 21 and
+22 compile and run standalone C++ assert tests (batch recipes, HITRAN bands,
+resample grid, text wrapping, max-min decimation, interferogram trimming;
+test14 additionally links `workspace/apodization.cpp` + the built fftw3 for the
+apodization placement math). Test 18 runs the HDF5
 conformance closed loop (converter -> .h5 -> C++ -w -> validator); tests 19-20
-cover the auto-updater. Tests 11-18 are skipped gracefully when their
-binary/dependency is absent.
+cover the auto-updater, test 23 drives the headless binary through the
+interferogram-trimming end-to-end checks. Tests 11-18 are skipped gracefully
+when their binary/dependency is absent.
 
 ```
 python3 test_harness/run_tests.py [-v] [--only test1,test4] [--list]
 ```
 
-21 tests covering the full pipeline (spectrum, X-correction, parameter matrix,
-average, SNR, T100, T100-stddev, Allan, absorbance experiment, comparator),
-structural round-trips (HDF5 exchange layer, multi-workspace container,
-session park/resume), standalone unit checks (batch recipes, HITRAN bands,
-resample grid, text wrapping, max-min decimation), the auto-updater and HDF5
-conformance (converter closed loop).
+23 tests covering the full pipeline (spectrum, X-correction, parameter matrix,
+average, SNR, T100, T100-stddev, Allan, absorbance experiment, comparator,
+interferogram trimming), structural round-trips (HDF5 exchange layer,
+multi-workspace container, session park/resume), standalone unit checks (batch
+recipes, HITRAN bands, resample grid, text wrapping, max-min decimation,
+trimming library), the auto-updater and HDF5 conformance (converter closed
+loop).
 See `test_harness/test_instruction.md` for the canonical standards and the
 how-to-add-a-test recipe. `reference_input/` and `reference_output/` hold
 git-tracked data; `output/` and `temporary/` are gitignored runtime artifacts.

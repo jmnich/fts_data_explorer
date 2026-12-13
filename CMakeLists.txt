@@ -403,6 +403,7 @@ add_executable(fts_data_explorer
 
 # fts_hdf integration (unconditional — .h5 is the only runtime input)
 target_sources(fts_data_explorer PRIVATE workspace/workspace_reader.cpp)
+target_sources(fts_data_explorer PRIVATE workspace/interferogram_trim.cpp)
 target_link_libraries(fts_data_explorer fts_hdf)
 
 # Platform-specific compile options
@@ -518,6 +519,7 @@ add_executable(fts_session_roundtrip
     workspace/spectral_toolbox.cpp
     workspace/apodization.cpp
     workspace/workspace_reader.cpp
+    workspace/interferogram_trim.cpp
     ui/file_browser.cpp
     ui/theme.cpp
     ${PLATFORM_SOURCES}

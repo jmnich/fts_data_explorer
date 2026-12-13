@@ -24,7 +24,12 @@ bool ParamFingerprint::operator==(const ParamFingerprint& o) const {
            apodParams.apodMode == o.apodParams.apodMode &&
            apodParams.apodShiftUm == o.apodParams.apodShiftUm &&
            xMethod == o.xMethod && prominence == o.prominence &&
-           axisIsCorrected == o.axisIsCorrected && hasPrecomputed == o.hasPrecomputed;
+           axisIsCorrected == o.axisIsCorrected && hasPrecomputed == o.hasPrecomputed &&
+           // Trimming changes the computed data: same window settings must
+           // match exactly (no tolerance). Identity trims compare equal.
+           trim.enabled == o.trim.enabled && trim.center == o.trim.center &&
+           trim.windowPercent == o.trim.windowPercent &&
+           trim.asymPercent == o.trim.asymPercent;
 }
 
 size_t ParamFingerprint::hash() const {
@@ -59,6 +64,10 @@ size_t ParamFingerprint::hash() const {
     h = combine(h, toBits(prominence));
     h = combine(h, toBits(axisIsCorrected));
     h = combine(h, toBits(hasPrecomputed));
+    h = combine(h, toBits(trim.enabled));
+    h = combine(h, toBits(trim.center));
+    h = combine(h, toBits(trim.windowPercent));
+    h = combine(h, toBits(trim.asymPercent));
     return h;
 }
 
@@ -74,6 +83,7 @@ struct RefSession {
     const DatasetInfo* info = nullptr;
     int xMethod = 0;
     float prominence = 0.02f;
+    InterferogramTrim trim;        // session's interferogram trimming window
 };
 
 // Returns false when the workspace is not open (degraded reference).
@@ -85,6 +95,7 @@ bool resolveRefSession(const AppState& s, const std::string& workspaceKey, RefSe
         out.info = &sess->datasetInfo;
         out.xMethod = sess->xCorrectionMethod;
         out.prominence = sess->peakProminenceThreshold;
+        out.trim = sess->ifgTrim;
         return true;
     }
     return false;
@@ -100,6 +111,7 @@ ParamFingerprint fingerprintOf(const RefSession& r) {
     fp.prominence = r.prominence;
     fp.axisIsCorrected = r.info->axisIsCorrected;
     fp.hasPrecomputed = r.info->hasPrecomputedSpectra;
+    fp.trim = r.trim;
     return fp;
 }
 
@@ -170,7 +182,7 @@ bool poolPrepare(AppState& s, const SpectralRef& ref, PoolInputs& out) {
         return true;
     }
 
-    out.raw = workspaceRead(*r.ws, ref.memberId);
+    out.raw = workspaceReadForCalc(*r.ws, ref.memberId, r.trim);
     return true;
 }
 
@@ -240,6 +252,12 @@ nlohmann::json effectiveConfigParams(const nlohmann::json& cfg) {
     auto apod = cfg.find("apodization");
     if (apod != cfg.end() && apod->is_object())
         out["apodization"] = effectiveApodizationJson(*apod);
+    // Interferogram trimming changes the samples every spectrum sees, so it
+    // belongs in the effective-parameter fingerprint: a trim edit must make
+    // MemberSnapshot.effectiveParams differ (spectrumParamsJson emits it too).
+    auto tr = cfg.find("trimming");
+    if (tr != cfg.end() && tr->is_object())
+        out["trimming"] = *tr;
     return out;
 }
 

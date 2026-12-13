@@ -60,6 +60,11 @@ nlohmann::json batchSpectrumCfg(const Recipe& r, double datasetRefLaser,
     j["detectorSensitivityKVPerW"] = static_cast<double>(static_cast<float>(
         r.hasSensitivityOverride ? r.detectorSensitivityKVPerW : datasetSensitivity));
     j["apodization"] = batchApodizationJson(r);
+    // Interferogram trimming rides every spectrum-derived @config (average,
+    // SNR, T100, Allan and the mirrored per-file spectra): the calc read path
+    // slices the raw data to this window, so a member whose window changed must
+    // read as stale (configParamsMatch compares this key).
+    j["trimming"] = trimToJson(r.trim);
     return j;
 }
 
@@ -97,7 +102,8 @@ nlohmann::json batchArtifactCfg(const Recipe& r, const std::vector<std::string>&
 
 // Identical branch to Spectrum::computeAndCacheSpectrum and the panels' worker
 // lambdas (average_spectrum.cpp:616). Runs on the pool; the raw vectors were
-// captured on the main thread.
+// captured on the main thread through workspaceReadForCalc, i.e. already sliced
+// to the recipe's trimming window (identity trim = the full member).
 SpectralToolbox::ProcessedSpectrum computeFileSpectrum(
         const InterferogramData& raw, const Recipe& r, double datasetRefLaser,
         bool axisCorr, bool hasPrecomp) {
@@ -383,6 +389,11 @@ void finalizeDataset(AppState& s) {
             j.recipe.hasSensitivityOverride ? j.recipe.detectorSensitivityKVPerW
                                             : j.datasetSensitivity));
         vs["spectrumView"]["apodization"] = batchApodizationJson(j.recipe);
+        // The recipe's trimming window is dataset state (the IFG View owns the
+        // key), so the mirrored workspace.json must carry it — otherwise a
+        // reopen would compute UNtrimmed spectra while the members were
+        // computed trimmed, and every @config would read as stale.
+        vs["interferogramView"]["trimming"] = trimToJson(j.recipe.trim);
         vs["plotDefaults"]["xCorrectionMethod"] = j.recipe.xCorrectionMethod;
         vs["plotDefaults"]["peakProminence"] = j.recipe.prominenceThreshold;
         // Panel-side state must match the batch-written members:
@@ -548,7 +559,7 @@ void batchTick(AppState& s) {
         for (const auto& fid : j.fileIds) {
             InterferogramData raw;
             try {
-                raw = workspaceRead(j.ws, fid);
+                raw = workspaceReadForCalc(j.ws, fid, r.trim);
             } catch (const std::exception& e) {
                 fprintf(stderr, "WARNING: Skipping unreadable file in batch Phase-1: %s: %s\n",
                         fid.c_str(), e.what());

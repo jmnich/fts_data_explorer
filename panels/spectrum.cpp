@@ -1,6 +1,7 @@
 #include "spectrum.h"
 #include "spectral_toolbox.h"
 #include "interferogram_data.h"
+#include "interferogram_trim.h"
 #include "hitran_panel.h"
 #include "cursor_overlay.h"
 #include "workspace_reader.h"
@@ -151,6 +152,11 @@ std::array<double, Spectrum::kParamFingerprintSize> Spectrum::currentSpectrumPar
     // Slots 8/9 carry the window PLACEMENT (auto/manual + absolute shift in
     // um): it changes the apodized samples, so it must invalidate like the
     // window itself (Spectrum::isSpectrumDirty).
+    // Slots 10-13 carry the Interferogram trimming (enabled/center/window/asym):
+    // it changes the samples the FFT sees, so it must invalidate too. A
+    // disabled trim stamps the historical defaults, so pre-trim spectra stay
+    // clean (see kParamFingerprintSize).
+    const InterferogramTrim& trim = appState->active->ifgTrim;
     return { static_cast<double>(Kpadding),
              static_cast<double>(refLaserTextbox),
              static_cast<double>(apodizationSelector),
@@ -160,7 +166,11 @@ std::array<double, Spectrum::kParamFingerprintSize> Spectrum::currentSpectrumPar
              static_cast<double>(appState->active->peakProminenceThreshold),
              0.0,
              static_cast<double>(apodizationParams.apodMode),
-             static_cast<double>(apodizationParams.apodShiftUm) };
+             static_cast<double>(apodizationParams.apodShiftUm),
+             trim.enabled ? 1.0 : 0.0,
+             static_cast<double>(trim.center),
+             static_cast<double>(trim.windowPercent),
+             static_cast<double>(trim.asymPercent) };
 }
 
 PrimaryFingerprint fingerprintOf(const std::vector<double>& v) {
@@ -266,6 +276,15 @@ bool Spectrum::computeAndCacheSpectrum(const std::string& filePath, const std::s
         auto raw = workspaceRead(appState->active->workspace, filePath);
         // Fingerprint before any branch moves primaryDetector into the result.
         const PrimaryFingerprint primaryPrint = fingerprintOf(raw.primaryDetector);
+        // Interferogram trimming (calc read boundary: workspaceReadForCalc).
+        // Only the IFG the FFT consumes is trimmed — the fingerprint above
+        // stays on the UNTRIMMED samples because isSpectrumDirty compares it
+        // against rawDataCache. An identity trim (the default) leaves `raw`
+        // untouched, so nothing is copied. Precomputed spectra hold no IFG and
+        // are never trimmed.
+        const bool trimIfg = !appState->active->datasetInfo.hasPrecomputedSpectra &&
+                             !trimIsIdentity(appState->active->ifgTrim);
+        if (trimIfg) raw = applyTrim(raw, appState->active->ifgTrim);
 
         auto targetUnit = static_cast<SpectralToolbox::SpectrumXUnit>(plot.xUnitSelector);
 
@@ -609,6 +628,10 @@ void Spectrum::renderSpectrumContents(const std::vector<std::pair<std::string, s
 
                 InterferogramData rawData;
                 if (i < rawDataCache.size()) {
+                    // UNTRIMMED on purpose: rawDataCache is what the dirty-check
+                    // fingerprints compare against (the trim itself is applied
+                    // to the pipeline input below, i.e. the workspaceReadForCalc
+                    // boundary).
                     rawData = rawDataCache[i];
                 } else {
                     // rawDataCache out of sync (defensive): pull the true raw
@@ -635,6 +658,20 @@ void Spectrum::renderSpectrumContents(const std::vector<std::pair<std::string, s
                     if (!(appState && appState->active->datasetInfo.axisIsCorrected) && rawData.referenceDetector.empty()) {
                         continue;
                     }
+
+                    // Interferogram trimming (calc read boundary —
+                    // workspaceReadForCalc): the pipeline consumes the TRIMMED
+                    // channels while the dirty check and every fingerprint stay
+                    // on the UNTRIMMED rawData. Identity trim (default) → `ifg`
+                    // IS rawData: no copy, bit-identical result. Precomputed
+                    // spectra hold no IFG and stay untrimmed.
+                    const InterferogramTrim& trim = appState->active->ifgTrim;
+                    const bool trimIfg =
+                        !appState->active->datasetInfo.hasPrecomputedSpectra &&
+                        !trimIsIdentity(trim);
+                    const InterferogramData trimmedIfg =
+                        trimIfg ? applyTrim(rawData, trim) : InterferogramData{};
+                    const InterferogramData& ifg = trimIfg ? trimmedIfg : rawData;
 
                     // Check if there's already a pending computation for this
                     // file with the SAME params. A pending entry with DIFFERENT
@@ -671,17 +708,17 @@ void Spectrum::renderSpectrumContents(const std::vector<std::pair<std::string, s
                         // No cached data at all → compute synchronously to avoid one-frame gap
                         SpectralToolbox::ProcessedSpectrum ps;
                         if (appState && appState->active->datasetInfo.axisIsCorrected) {
-                            std::vector<double> opdUm(rawData.opdAxis.size());
-                            for (size_t j = 0; j < rawData.opdAxis.size(); j++)
-                                opdUm[j] = rawData.opdAxis[j] * 1e6;
+                            std::vector<double> opdUm(ifg.opdAxis.size());
+                            for (size_t j = 0; j < ifg.opdAxis.size(); j++)
+                                opdUm[j] = ifg.opdAxis[j] * 1e6;
                             ps = SpectralToolbox::processSpectrumFromCorrectedAxis(
-                                rawData.primaryDetector, opdUm,
+                                ifg.primaryDetector, opdUm,
                                 Kpadding, static_cast<SpectralToolbox::SpectrumXUnit>(plot.xUnitSelector),
                                 static_cast<ApodizationWindow>(apodizationSelector),
                                 apodizationParams);
                         } else {
                             ps = SpectralToolbox::processSpectrum(
-                                rawData.primaryDetector, rawData.referenceDetector, refLaserTextbox,
+                                ifg.primaryDetector, ifg.referenceDetector, refLaserTextbox,
                                 Kpadding, static_cast<SpectralToolbox::SpectrumXUnit>(plot.xUnitSelector),
                                 static_cast<ApodizationWindow>(apodizationSelector),
                                 apodizationParams,
@@ -703,12 +740,12 @@ void Spectrum::renderSpectrumContents(const std::vector<std::pair<std::string, s
                             bool axisCorr = appState->active->datasetInfo.axisIsCorrected;
                             std::vector<double> opd;
                             if (axisCorr) {
-                                opd = rawData.opdAxis;
+                                opd = ifg.opdAxis;
                                 for (auto& v : opd) v *= 1e6;
                             }
                             auto fut = appState->computationPool->enqueue(
-                                [primary = rawData.primaryDetector,
-                                 ref = rawData.referenceDetector,
+                                [primary = ifg.primaryDetector,
+                                 ref = ifg.referenceDetector,
                                  opd = std::move(opd),
                                  axisCorr,
                                  refLaser = refLaserTextbox,

@@ -6,6 +6,7 @@
 #include "spectral_toolbox.h"
 #include "apodization.h"
 #include "workspace_reader.h"
+#include "interferogram_trim.h"   // InterferogramTrim / computeTrimRange / trimIsIdentity
 #include "cursor_overlay.h"
 #include "spectral_plot.h"   // decimatePlotCurve / displayFingerprint
 #include "hdf/workspace.h"
@@ -110,6 +111,14 @@ bool sameApodParams(const ApodizationParams& a, const ApodizationParams& b) {
            a.apodShiftUm == b.apodShiftUm;
 }
 
+// True when two trim settings resolve to the same sample window: every field
+// computeTrimRange (workspace/interferogram_trim.h) reads. Part of the overlay
+// key, because the window is fitted to the TRIMMED fragment.
+bool sameTrim(const InterferogramTrim& a, const InterferogramTrim& b) {
+    return a.enabled == b.enabled && a.center == b.center &&
+           a.windowPercent == b.windowPercent && a.asymPercent == b.asymPercent;
+}
+
 // Apodization parameters AS the overlay draws them: the stored shift is
 // replaced by the live slider value while the shift widget is being dragged
 // (Spectrum::apodShiftLive), so the key below tracks every drag frame while
@@ -122,11 +131,13 @@ ApodizationParams overlayApodParams(const AppState& app) {
 }
 
 /// Overlay X ramp: window sample j is drawn at the plot position of DATA
-/// sample j, shifted by the SAME "Zero at" offset the plot X arrays use (Start
-/// 0, Mid (n-1)/2 or (front+back)/2, Max the peak). O(n) — it only runs when
-/// the overlay key changes (see ensureApodOverlay).
+/// sample `first + j`, where `first` is the first sample of the TRIMMED
+/// fragment the window is fitted to (0 when trimming is disabled), shifted by
+/// the SAME "Zero at" offset the plot X arrays use (Start 0, Mid (n-1)/2 or
+/// (front+back)/2, Max the peak). O(n) — it only runs when the overlay key
+/// changes (see ensureApodOverlay).
 void fillApodOverlayX(const AppState& app, const std::vector<double>* hilbX,
-                      double zeroOffset, std::size_t samples,
+                      double zeroOffset, std::size_t first, std::size_t samples,
                       std::vector<double>& outX) {
     outX.resize(samples);
     const bool opdX = app.active->xAxisBase == 1 && hilbX != nullptr &&
@@ -135,16 +146,54 @@ void fillApodOverlayX(const AppState& app, const std::vector<double>* hilbX,
         const double ratio = static_cast<double>(hilbX->size()) /
             static_cast<double>(app.active->loadedData[0].primaryDetector.size());
         for (std::size_t j = 0; j < samples; j++) {
-            std::size_t idx = static_cast<std::size_t>(j * ratio);
+            std::size_t idx =
+                static_cast<std::size_t>(static_cast<double>(first + j) * ratio);
             if (idx >= hilbX->size()) idx = hilbX->size() - 1;
             outX[j] = (*hilbX)[idx] - zeroOffset;
         }
     } else {
-        // Sample-num X (the offset is 0 in the Start anchor, so this stays the
-        // historical plain index ramp).
+        // Sample-num X (the offset is 0 in the Start anchor, so with first == 0
+        // this stays the historical plain index ramp).
         for (std::size_t j = 0; j < samples; j++)
-            outX[j] = static_cast<double>(j) - zeroOffset;
+            outX[j] = static_cast<double>(first + j) - zeroOffset;
     }
+}
+
+/// Window coefficients, data-scaled amplitude and X ramp of the apodization
+/// overlay, fitted to the TRIMMED fragment of `primary` under `trim`.
+///
+/// The calc pipeline apodizes only the windowed samples (workspaceReadForCalc
+/// slices before processSpectrum*), so the drawing follows the computation:
+/// the window is `count` samples long, centred on the fragment's own peak
+/// (Auto) or on the fragment midpoint (Manual, (n-1)/2 of the window length),
+/// scaled by the fragment's maximum and drawn from data sample `first` on.
+/// An identity trim resolves to {0, n} — full length, full-array peak and
+/// maximum, ramp starting at 0 — so the overlay is bit-identical to the
+/// untrimmed build.
+void fitApodOverlayToTrim(WorkspaceSession::IfgApodOverlayEntry& e,
+                          const AppState& app, const std::vector<double>& primary,
+                          const std::vector<double>* hilbX,
+                          const InterferogramTrim& trim, double zeroOffset,
+                          ApodizationWindow window, const ApodizationParams& params) {
+    const std::size_t n = primary.size();
+    const std::size_t peakIdx = static_cast<std::size_t>(
+        std::max_element(primary.begin(), primary.end()) - primary.begin());
+    // Identity trim => {0, n}: window length, centre and ramp unchanged.
+    const TrimIndexRange trimR = computeTrimRange(n, peakIdx, trim);
+    const std::size_t wn = trimR.count;   // window length = trimmed sample count
+    const auto segBegin = primary.begin() + trimR.first;
+    const auto segEnd = segBegin + trimR.count;
+    // Peak of the TRIMMED fragment (Auto centre), window-relative.
+    const std::size_t peakTrimRel = static_cast<std::size_t>(
+        std::max_element(segBegin, segEnd) - segBegin);
+    const double centerIdx = Apodization::windowCenterIndex(
+        wn, peakTrimRel, overlayDeltaUm(wn, app, hilbX), params);
+    e.windowY = Apodization::createWindow(window, wn, centerIdx, params);
+    const double scale = *std::max_element(segBegin, segEnd);
+    if (scale > 0.0) {
+        for (auto& v : e.windowY) v *= scale;
+    }
+    fillApodOverlayX(app, hilbX, zeroOffset, trimR.first, wn, e.overlayX);
 }
 
 /// (Re)build the apodization-window overlay when its key changed.
@@ -155,7 +204,9 @@ void fillApodOverlayX(const AppState& app, const std::vector<double>* hilbX,
 /// frame. Cached in WorkspaceSession::IfgApodOverlayEntry, keyed on the data
 /// pointer/size/content stamp, the full apodization setting (including the
 /// live drag value), the "Zero at" anchor, the X-axis mode, the plotted-X
-/// offset and the corrected OPD axis the overlay maps onto.
+/// offset, the corrected OPD axis the overlay maps onto AND the interferogram
+/// trim: the overlay key includes the trim because the window is fitted to the
+/// TRIMMED fragment (only that fragment is apodized by the calc pipeline).
 /// `zeroOffset` is the O(1) "Zero at" offset the plot X arrays use.
 void ensureApodOverlay(const AppState& app, double zeroOffset) {
     WorkspaceSession& ws = *app.active;
@@ -175,7 +226,8 @@ void ensureApodOverlay(const AppState& app, double zeroOffset) {
         sameApodParams(e.params, params) && e.zeroAt == ws.zeroAt &&
         e.axisBase == ws.xAxisBase && e.zeroOffset == zeroOffset &&
         e.hasHilb == hasHilb && e.hilbSize == hilbSize &&
-        e.hilbSrc == hilbSrc && e.refLaserUm == refLaserUm;
+        e.hilbSrc == hilbSrc && e.refLaserUm == refLaserUm &&
+        sameTrim(e.trim, ws.ifgTrim);
     if (reusable) return;
 
     e.src = primary.data();
@@ -190,19 +242,85 @@ void ensureApodOverlay(const AppState& app, double zeroOffset) {
     e.hilbSize = hilbSize;
     e.hilbSrc = hilbSrc;
     e.refLaserUm = refLaserUm;
+    e.trim = ws.ifgTrim;
 
-    const std::size_t n = primary.size();
-    const std::size_t peakIdx = static_cast<std::size_t>(
-        std::max_element(primary.begin(), primary.end()) - primary.begin());
-    const double centerIdx = Apodization::windowCenterIndex(
-        n, peakIdx, overlayDeltaUm(n, app, hilbX), params);
-    e.windowY = Apodization::createWindow(window, n, centerIdx, params);
-    const double scale = *std::max_element(primary.begin(), primary.end());
-    if (scale > 0.0) {
-        for (auto& v : e.windowY) v *= scale;
-    }
-    fillApodOverlayX(app, hilbX, zeroOffset, e.windowY.size(), e.overlayX);
+    fitApodOverlayToTrim(e, app, primary, hilbX, ws.ifgTrim, zeroOffset,
+                         window, params);
     e.decimate = MinMaxDecimateCache();
+}
+
+/// Red "trimmed away" mask for ONE interferogram plot.
+///
+/// The two slabs outside the trim window are drawn as translucent fills between
+/// the plot's current Y limits — annotation only. `plotX` is this plot's cached
+/// FULL-RESOLUTION plot-X array (already shifted by the "Zero at" offset, i.e.
+/// exactly what the curve is drawn against) and `n` the sample count the trim
+/// range is computed on; every index is clamped into `plotX` so a reference
+/// axis shorter than the primary one stays in bounds. `primaryFull` supplies the
+/// trim "Max" centre — no drawing data is ever sliced (display stays untrimmed,
+/// full resolution). The fills carry ImPlotItemFlags_NoFit so AutoFit/RangeFit Y
+/// and the X autoscale never see them (IMGUI_GUIDE §19: an annotation must not
+/// perturb the fitted extents).
+void drawTrimMaskOverlay(const std::vector<double>& plotX, std::size_t n,
+                         const InterferogramTrim& trim,
+                         const std::vector<double>& primaryFull) {
+    if (trimIsIdentity(trim) || n == 0 || plotX.empty()) return;
+    const TrimIndexRange r = computeTrimRange(n, trimPeakIndex(primaryFull), trim);
+    const std::size_t first = std::min(r.first, plotX.size() - 1);
+    const std::size_t last =
+        std::min(std::min(r.first + r.count, n), plotX.size()) - 1;
+    if (last <= first) return;
+    // Same precedent as the selection fill: the current Y span of THIS plot.
+    const double plotYMin = ImPlot::GetPlotLimits().Y.Min;
+    const double plotYMax = ImPlot::GetPlotLimits().Y.Max;
+    const double plotXMin = ImPlot::GetPlotLimits().X.Min;
+    const double plotXMax = ImPlot::GetPlotLimits().X.Max;
+    if (plotYMin >= plotYMax) return;
+    const double yLow[2] = {plotYMin, plotYMin};
+    const double yUp[2] = {plotYMax, plotYMax};
+    ImPlotSpec spec;
+    spec.FillColor = ImVec4(1.0f, 0.0f, 0.0f, 0.18f);   // red = trimmed away
+    spec.Flags = ImPlotItemFlags_NoFit;
+    const double leftX[2] = {plotXMin, plotX[first]};
+    if (leftX[0] < leftX[1])
+        ImPlot::PlotShaded("##TrimMaskL", leftX, yLow, yUp, 2, spec);
+    const double rightX[2] = {plotX[last], plotXMax};
+    if (rightX[0] < rightX[1])
+        ImPlot::PlotShaded("##TrimMaskR", rightX, yLow, yUp, 2, spec);
+}
+
+/// Batch-panel recompute kick after an interferogram-trim edit.
+///
+/// Trimming changes the FFT input of every batch artifact, so they go stale.
+/// requestRecomputeChain accepts ONE target at a time (it ignores requests
+/// while a chain is already running), so the first already-outdated panel is
+/// recomputed here and the others keep their in-plot "Stale data: Recompute"
+/// button. The Spectrum panel needs no kick — it invalidates through its param
+/// fingerprint.
+void kickTrimRecompute(AppState& app) {
+    if (!app.hasWorkspace() || app.active == nullptr) return;
+    const PanelKind panels[4] = {PanelKind::Average, PanelKind::Snr,
+                                 PanelKind::Allan, PanelKind::T100};
+    for (PanelKind kind : panels) {
+        bool outdated = false;
+        switch (kind) {
+            case PanelKind::Average: outdated = averageOutdated(app); break;
+            case PanelKind::Snr:     outdated = snrOutdated(app);     break;
+            case PanelKind::Allan:   outdated = allanOutdated(app);   break;
+            case PanelKind::T100:    outdated = t100Outdated(app);    break;
+            default: break;
+        }
+        if (!outdated) continue;
+        requestRecomputeChain(app, kind);
+        return;
+    }
+}
+
+/// Every trim edit takes the same follow-up: kick the downstream recompute and
+/// ask for a redraw (the mask overlay and the plot need the new frame).
+void trimEdited(AppState& app) {
+    kickTrimRecompute(app);
+    app.requestViewChangeRedraw();
 }
 
 } // namespace
@@ -839,6 +957,27 @@ void renderInterferogramPanel() {
                         ImPlot::PlotLine("##SelectionEnd", end_x, end_y, 2);
                     }
                     
+                    // Trim mask: the samples the calculation drops, shaded red.
+                    // One mask per DISPLAYED file (file i's own plot-X entry and
+                    // its own Max centre), parallel to the per-file curve loop
+                    // above. Annotation only — the curves stay full resolution
+                    // and untrimmed, the plot-X cache and every Setup* call are
+                    // untouched, and the fills are NoFit (no Y / X autoscale
+                    // effect).
+                    if (!trimIsIdentity(appState.active->ifgTrim)) {
+                        for (size_t i = 0; i < appState.active->loadedData.size() &&
+                                           i < appState.active->selectedFilenames.size(); ++i) {
+                            const std::vector<double>& trimPrimFull =
+                                appState.active->loadedData[i].primaryDetector;
+                            if (trimPrimFull.empty()) continue;
+                            auto& trimXEntry = plotXFor(
+                                i, appState.active->selectedFilenames[i]);
+                            drawTrimMaskOverlay(trimXEntry.refX, trimPrimFull.size(),
+                                                appState.active->ifgTrim,
+                                                trimPrimFull);
+                        }
+                    }
+
                     // Tracking cursor (shared overlay): tracks all displayed
                     // reference detectors. Uses the workspace cursor flag.
                     if (cursorOn && ImPlot::IsPlotHovered()) {
@@ -1115,6 +1254,24 @@ void renderInterferogramPanel() {
                         ImPlot::PlotLine("##SelectionEnd", end_x, end_y, 2);
                     }
                     
+                    // Trim mask: the samples the calculation drops, shaded red.
+                    // One mask per DISPLAYED file — see the reference plot note
+                    // (each file's own plot-X entry, its own Max centre, NoFit
+                    // fills, curves left full resolution).
+                    if (!trimIsIdentity(appState.active->ifgTrim)) {
+                        for (size_t i = 0; i < appState.active->loadedData.size() &&
+                                           i < appState.active->selectedFilenames.size(); ++i) {
+                            const std::vector<double>& trimPrimFull =
+                                appState.active->loadedData[i].primaryDetector;
+                            if (trimPrimFull.empty()) continue;
+                            auto& trimXEntry = plotXFor(
+                                i, appState.active->selectedFilenames[i]);
+                            drawTrimMaskOverlay(trimXEntry.primX, trimPrimFull.size(),
+                                                appState.active->ifgTrim,
+                                                trimPrimFull);
+                        }
+                    }
+
                     // Tracking cursor (shared overlay): tracks all displayed
                     // primary detectors. Uses the workspace cursor flag.
                     if (cursorOn && ImPlot::IsPlotHovered()) {
@@ -1171,6 +1328,86 @@ void renderInterferogramPanel() {
             ImGui::Text("No data loaded.");
         }
         ImGui::End();
+}
+
+/// Off / on toggle pair for the interferogram-trim window (IMGUI_GUIDE §12
+/// toggle-button idiom: exactly as many Pops as Pushes, `##`-unique labels).
+void renderTrimToggleRow(AppState& app, const ImVec4 (&cfgBtnColors)[2]) {
+    ImGui::Text("Trimming");
+    ImGui::SameLine();
+    const auto trimToggle = [&](const char* label, bool on) {
+        const bool sel = (app.active->ifgTrim.enabled == on);
+        ImGui::PushStyleColor(ImGuiCol_Button,        cfgBtnColors[sel ? 1 : 0]);
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered,  sel ? cfgBtnColors[1] : ImGui::GetStyleColorVec4(ImGuiCol_ButtonHovered));
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive,   cfgBtnColors[1]);
+        const bool clicked = ImGui::Button(label);
+        ImGui::PopStyleColor(3);
+        if (clicked && !sel) {
+            app.active->ifgTrim.enabled = on;
+            trimEdited(app);
+        }
+    };
+    trimToggle("off##TrimOff", false);
+    ImGui::SameLine(0.0f, 0.0f);
+    trimToggle("on##TrimOn", true);
+}
+
+/// One trim percentage slider row (label already drawn by the caller).
+///
+/// Drag/commit split: while the slider is dragged only a redraw is requested
+/// (the red mask must follow the value live); the batch recompute kick runs
+/// once, on ImGui::IsItemDeactivatedAfterEdit() — i.e. on release or on a
+/// keyboard commit — so a drag submits one chain instead of one per frame.
+void renderTrimPercentRow(AppState& app, const char* sliderId,
+                          const char* tooltip, float* value) {
+    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+    if (ImGui::SliderFloat(sliderId, value, 0.0f, 100.0f, "%.1f %%")) {
+        app.requestViewChangeRedraw();
+    }
+    if (ImGui::IsItemDeactivatedAfterEdit()) kickTrimRecompute(app);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tooltip);
+}
+
+/// Trim window widgets (centre + size + asymmetry), shown only while trimming
+/// is enabled. Every widget writes straight into `active->ifgTrim`, so the
+/// Spectrum panel's param fingerprint (currentSpectrumParams) picks the change
+/// up on its own; the batch panels get the recompute kick. The buttons are
+/// discrete actions and keep trimEdited(app) (kick + redraw); the sliders use
+/// renderTrimPercentRow's drag/commit split.
+void renderTrimParamRows(AppState& app, const ImVec4 (&cfgBtnColors)[2]) {
+    if (!app.active->ifgTrim.enabled) return;
+    ImGui::Text("Center on");
+    ImGui::SameLine();
+    const auto centerButton = [&](const char* label, int value) {
+        const bool sel = (app.active->ifgTrim.center == value);
+        ImGui::PushStyleColor(ImGuiCol_Button,        cfgBtnColors[sel ? 1 : 0]);
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered,  sel ? cfgBtnColors[1] : ImGui::GetStyleColorVec4(ImGuiCol_ButtonHovered));
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive,   cfgBtnColors[1]);
+        const bool clicked = ImGui::Button(label);
+        ImGui::PopStyleColor(3);
+        if (clicked && !sel) {
+            app.active->ifgTrim.center = value;
+            trimEdited(app);
+        }
+    };
+    centerButton("Mid##TrimCenterMid", kTrimCenterMid);
+    ImGui::SameLine(0.0f, 0.0f);
+    centerButton("Max##TrimCenterMax", kTrimCenterMax);
+
+    // Window size as % of the full sample count (100 => nothing is trimmed).
+    ImGui::Text("Window size");
+    ImGui::SameLine();
+    renderTrimPercentRow(app, "##TrimWin",
+                         "Trimmed window as a percentage of the full sample count.\n"
+                         "100 % = no trimming (the full interferogram).",
+                         &app.active->ifgTrim.windowPercent);
+    // Asymmetry: share of the window left of the centre (50 = symmetric).
+    ImGui::Text("Asymmetry");
+    ImGui::SameLine();
+    renderTrimPercentRow(app, "##TrimAsym",
+                         "Share of the window LEFT of the centre:\n"
+                         "20 = 20 % left / 80 % right, 50 = symmetric.",
+                         &app.active->ifgTrim.asymPercent);
 }
 
 void renderInterferogramConfigPanel() {
@@ -1395,6 +1632,16 @@ void renderInterferogramConfigPanel() {
                     if (appState.active->xAxisBase != 0) ImGui::EndDisabled();
                 }
             }
+
+            // Last section of the panel — Interferogram trimming (off/on +
+            // window widgets), visually separated from the settings above.
+            // Trimming feeds the CALC read path only (workspaceReadForCalc);
+            // the plots keep drawing the full curves and shade what is cut.
+            ImGui::Dummy(ImVec2(0.0f, 6.0f));
+            ImGui::Separator();
+            ImGui::Dummy(ImVec2(0.0f, 6.0f));
+            renderTrimToggleRow(appState, cfgBtnColors);
+            renderTrimParamRows(appState, cfgBtnColors);
         } else {
             ImGui::Text("No data loaded.");
         }

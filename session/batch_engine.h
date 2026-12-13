@@ -15,6 +15,7 @@
 #include "apodization.h"
 #include "spectral_toolbox.h"
 #include "interferogram_data.h"
+#include "interferogram_trim.h"
 
 struct AppState;
 
@@ -43,6 +44,10 @@ struct Recipe {
     ApodizationParams apodParams;                       // only the active window's field is used
     int  xCorrectionMethod = 0;                         // 0 = Hilbert, 1 = PeakFinding
     float prominenceThreshold = 0.02f;                  // used only with PeakFinding
+    // Interferogram trimming: the raw data is sliced to one window BEFORE the
+    // FFT. Default = disabled = the identity, so recipes written before the
+    // key existed compute exactly as before (spectrum.trimming).
+    InterferogramTrim trim;
 
     // Dataset-independent overrides. When false the value stored here is
     // ignored at run time — the dataset's own setting is used.
@@ -411,6 +416,38 @@ inline Recipe recipeFromJson(const nlohmann::json& j, std::string& err) {
         }
         const nlohmann::json* pt = sv("prominenceThreshold");
         if (pt && pt->is_number()) r.prominenceThreshold = pt->get<float>();
+        // Interferogram trimming — same validation style as the apodization
+        // placement keys: a wrong TYPE or an unknown center name is an error
+        // (a typo would silently move the window); the two percentages are
+        // clamped to 0..100 by trimFromJson, which also supplies the defaults
+        // for absent keys (disabled / Mid / 100 / 50).
+        const nlohmann::json* tr = sv("trimming");
+        if (tr) {
+            if (!tr->is_object()) {
+                err = "spectrum.trimming: must be an object"; return r;
+            }
+            auto tv = [tr](const char* kk) -> const nlohmann::json* {
+                auto it = tr->find(kk);
+                return it != tr->end() ? &*it : nullptr;
+            };
+            const nlohmann::json* en = tv("enabled");
+            if (en && !en->is_boolean()) {
+                err = "spectrum.trimming.enabled: boolean"; return r;
+            }
+            const nlohmann::json* ce = tv("center");
+            if (ce) {
+                const int parsed = ce->is_string()
+                                       ? trimCenterFromName(ce->get<std::string>())
+                                       : -1;
+                if (parsed < 0) {
+                    err = "spectrum.trimming.center: \"Mid\" or \"Max\"";
+                    if (ce->is_string())
+                        err += " (got \"" + ce->get<std::string>() + "\")";
+                    return r;
+                }
+            }
+            r.trim = trimFromJson(*tr);
+        }
     }
 
     const nlohmann::json* ov = get("overrides");
@@ -522,6 +559,10 @@ inline nlohmann::json recipeToJson(const Recipe& r) {
     spec["apodization"] = apod;
     spec["xCorrectionMethod"] = r.xCorrectionMethod == 0 ? "hilbert" : "peaks";
     spec["prominenceThreshold"] = r.prominenceThreshold;
+    // Interferogram trimming is always emitted (identity = disabled/100%), so
+    // an exported recipe states the window it was computed with — same
+    // always-emitted rule as the apodization placement keys.
+    spec["trimming"] = trimToJson(r.trim);
     j["spectrum"] = spec;
 
     nlohmann::json ov;
@@ -655,6 +696,14 @@ inline Recipe recipeFromWorkspace(const Workspace& ws, bool overrideRefLaser,
                 }
             }
         }
+    }
+    // Interferogram trimming is dataset state in workspace.json —
+    // applications["FTS Data Explorer"].interferogramView.trimming (the object
+    // the IFG View persists). Absent/invalid keys keep the disabled default.
+    const nlohmann::json* ivs = viewSub(vs, "interferogramView");
+    if (ivs) {
+        auto trIt = ivs->find("trimming");
+        if (trIt != ivs->end() && trIt->is_object()) r.trim = trimFromJson(*trIt);
     }
     const nlohmann::json* pd = viewSub(vs, "plotDefaults");
     if (pd) {

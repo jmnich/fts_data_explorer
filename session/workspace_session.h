@@ -12,6 +12,7 @@
 #include "session_base.h"
 #include "hdf/workspace.h"
 #include "interferogram_data.h"
+#include "interferogram_trim.h"
 #include "spectrum.h"
 #include "average_spectrum.h"
 #include "snr_spectrum.h"
@@ -89,6 +90,13 @@ public:
     // `maxAtZero`. Flipped to kZeroAtMid ONCE when the user switches the
     // Spectrum panel's apodization Window align to Manual (see panels/spectrum.cpp).
     int zeroAt = kZeroAtStart;
+    // Interferogram trimming (workspace/interferogram_trim.h): the window of
+    // every IFG channel the SPECTRUM pipeline consumes — the calc read path
+    // slices through workspaceReadForCalc, the stored IFG members are never
+    // modified. Per-workspace VIEW state: persisted as
+    // applications["FTS Data Explorer"].interferogramView.trimming and part of
+    // the spectrum param fingerprint (disabled trim = the historical result).
+    InterferogramTrim ifgTrim;
     std::vector<std::string> sortedFiles;
     // csvFilesVersion sortedFiles was last sorted under (frame-loop cache key;
     // -1 forces the first sort). Kept in lockstep through park/resume since
@@ -207,8 +215,11 @@ public:
     // plot). The window array, its data-scaled amplitude and the overlay X
     // ramp are all O(n) to build and only change when the apodization settings
     // (window + parameters + placement, INCLUDING the live shift-drag value),
-    // the "Zero at" anchor, the X-axis mode or the underlying data change — so
-    // they are cached here and rebuilt on a key miss instead of every frame.
+    // the interferogram trim (the window is fitted to the TRIMMED fragment,
+    // because the calc pipeline never apodizes the removed samples — `trim` is
+    // part of the key), the "Zero at" anchor, the X-axis mode or the underlying
+    // data change — so they are cached here and rebuilt on a key miss instead
+    // of every frame.
     // The entry also owns the overlay's decimation cache: with a stable
     // window vector that cache hits between key changes too.
     struct IfgApodOverlayEntry {
@@ -225,6 +236,7 @@ public:
         const double* hilbSrc = nullptr;  // ... the corrected axis it uses
         size_t hilbSize = 0;
         float refLaserUm = 0.0f;          // sample-mode um-per-sample source
+        InterferogramTrim trim;           // trim window the overlay is fitted to
         // ── value ──────────────────────────────────────────────────────────
         std::vector<double> windowY;      // window * data max (drawn Y)
         std::vector<double> overlayX;     // drawn X of the window samples

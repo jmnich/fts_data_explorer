@@ -1743,7 +1743,9 @@ t100/&lt;id&gt;/                                   <span class="c">(member group
       "interferogramView": {
         "zoomRange": { "min": 0, "max": 100 },
         "refY": { "min": -0.1, "max": 0.2 },
-        "primY": { "min": -0.1, "max": 0.2 }
+        "primY": { "min": -0.1, "max": 0.2 },
+        "trimming": { "enabled": false, "center": "Mid",
+                      "windowPercent": 100.0, "asymPercent": 50.0 }
       },
       "spectrumView": {
         "xUnit": 0, "yScale": 0, "yAxisMode": 0,
@@ -1776,6 +1778,7 @@ t100/&lt;id&gt;/                                   <span class="c">(member group
 <tr><td><code>selection.currentSortedFileIndex</code></td><td>i32</td><td></td></tr>
 <tr><td><code>interferogramView.zoomRange</code></td><td>{min,max}</td><td></td></tr>
 <tr><td><code>interferogramView.refY</code>, <code>primY</code></td><td>{min,max}</td><td>Per-channel Y limits</td></tr>
+<tr><td><code>interferogramView.trimming</code></td><td>object</td><td>Interferogram trimming <code>{enabled, center, windowPercent, asymPercent}</code> — see <a href="#trimming-window">§24.8.3</a>. Missing key (every workspace written before the feature) = <code>disabled</code> / <code>Mid</code> / <code>100</code> / <code>50</code>, i.e. no trimming</td></tr>
 <tr><td><code>spectrumView.xUnit</code></td><td>i32</td><td>0 = cm⁻¹, 1 = um, 2 = THz</td></tr>
 <tr><td><code>spectrumView.yScale</code></td><td>i32</td><td>0 = linear, 1 = log10, 2 = dB</td></tr>
 <tr><td><code>spectrumView.yAxisMode</code></td><td>i32</td><td>0 = all, 1 = tight, 2 = force</td></tr>
@@ -1791,7 +1794,29 @@ t100/&lt;id&gt;/                                   <span class="c">(member group
 <tr><td><code>t100View.energyRatios</code></td><td>array</td><td>Up to 3 {num,den} pairs</td></tr>
 </table>
 
-<h4>24.8.3 Not persisted</h4>
+<h4 id="trimming-window">24.8.3 Interferogram trimming</h4>
+<p>
+<code>interferogramView.trimming</code> keeps ONE window of every interferogram and
+hands only that window to the calculation pipeline (spectrum, average, SNR, Allan,
+100 % T, Comparator/Absorbance, batch recipes, the CSV exports). It exists so a
+record whose useful fringe packet sits in a small part of a long acquisition can be
+processed without the noise of the empty samples around it:
+</p>
+<table>
+<tr><th>Key</th><th>Type</th><th>Values</th></tr>
+<tr><td><code>enabled</code></td><td>bool</td><td>Master switch, <code>false</code> by default</td></tr>
+<tr><td><code>center</code></td><td>string</td><td><code>"Mid"</code> (X-axis midpoint, sample index <code>(n-1)/2</code>) or <code>"Max"</code> (the signal maximum). Exact spelling; an unknown name loads as <code>"Mid"</code></td></tr>
+<tr><td><code>windowPercent</code></td><td>fp64</td><td>Window size as a percentage of the sample count (clamped to 0–100). <code>100</code> = the whole member = no trimming; the window always keeps at least one sample</td></tr>
+<tr><td><code>asymPercent</code></td><td>fp64</td><td>Share of the window placed LEFT of the centre (clamped to 0–100): <code>20</code> = 20 % left / 80 % right, <code>50</code> = symmetric</td></tr>
+</table>
+<p>
+Workspaces without the key (every file written before this feature) load with trimming
+disabled, and a disabled - or <code>windowPercent</code> of 100 - window leaves the
+samples untouched, so all results stay bit-identical to earlier versions. The original
+interferogram members are never rewritten: the window is applied on read.
+</p>
+
+<h4>24.8.4 Not persisted</h4>
 <p>Window geometry, UI theme, docking layout, thread config, filesystem paths, host identity, transient state, derivable booleans - live in <code>~/.fts_data_explorer_config</code>.</p>
 
 <h3 id="sd-h5py">24.9 Reading a workspace with h5py</h3>
@@ -2092,7 +2117,9 @@ experiments/&lt;id&gt;/
     "apodization": { "window": "norton_beer", "nortonBeerFwhm": 1.4,
                      "mode": "Auto", "shiftUm": 0.0 },
     "xCorrectionMethod": "hilbert",
-    "prominenceThreshold": 0.02
+    "prominenceThreshold": 0.02,
+    "trimming": { "enabled": true, "center": "Max",
+                  "windowPercent": 60.0, "asymPercent": 30.0 }
   },
   "overrides": { "refLaserUm": null, "detectorSensitivityKVPerW": null },
   "t100": { "energyRatios": [{"num":"2000","den":"1000"}] },
@@ -2112,6 +2139,11 @@ experiments/&lt;id&gt;/
 <tr><td><code>spectrum.apodization.shiftUm</code></td><td>fp64</td><td>0.0</td><td>Manual-placement window centre offset in um of OPD; must satisfy |shift| ≤ 1e6, ignored when the mode is <code>Auto</code></td></tr>
 <tr><td><code>spectrum.xCorrectionMethod</code></td><td>string</td><td><code>"hilbert"</code></td><td><code>hilbert</code> | <code>peaks</code></td></tr>
 <tr><td><code>spectrum.prominenceThreshold</code></td><td>fp64</td><td>0.02</td><td>Peak-finding fraction (0.0–0.5), used only with <code>peaks</code></td></tr>
+<tr><td><code>spectrum.trimming</code></td><td>object</td><td>disabled / <code>"Mid"</code> / 100 / 50</td><td>Interferogram trimming window applied before the FFT (always written back). Absent = no trimming, so old recipes compute exactly as before</td></tr>
+<tr><td><code>spectrum.trimming.enabled</code></td><td>bool</td><td><code>false</code></td><td>Master switch. A wrong type is a validation error</td></tr>
+<tr><td><code>spectrum.trimming.center</code></td><td>string</td><td><code>"Mid"</code></td><td><code>"Mid"</code> = X-axis midpoint (index <code>(n-1)/2</code>) or <code>"Max"</code> = signal maximum. Exact spelling, like <code>apodization.mode</code>; anything else is a validation error. Always written back as <code>"Mid"</code> / <code>"Max"</code></td></tr>
+<tr><td><code>spectrum.trimming.windowPercent</code></td><td>fp64</td><td>100.0</td><td>Window size as a percentage of the member's sample count, clamped to 0–100. <code>100</code> = no trimming; the window always keeps at least one sample</td></tr>
+<tr><td><code>spectrum.trimming.asymPercent</code></td><td>fp64</td><td>50.0</td><td>Share of the window placed LEFT of the centre, clamped to 0–100 (<code>20</code> = 20 % left / 80 % right, <code>50</code> = symmetric)</td></tr>
 <tr><td><code>overrides.refLaserUm</code></td><td>fp64 | null</td><td>null</td><td>null = each dataset keeps its own value</td></tr>
 <tr><td><code>overrides.detectorSensitivityKVPerW</code></td><td>fp64 | null</td><td>null</td><td>null = each dataset keeps its own value</td></tr>
 </table>
@@ -2414,6 +2446,8 @@ The optional configuration file controls the calculation. Create a starting poin
     "apodizationShiftUm":{ "_comment": "Manual mode only: window shift [um] from the X-axis midpoint (-1e6..1e6).", "value": 0.0 },
     "nortonBeerFwhm":    { "_comment": "Norton-Beer FWHM (1.0-2.0).", "value": 1.5 },
     "xCorrectionMethod": { "_comment": "Hilbert or PeakFinding.", "value": "Hilbert" },
+    "interferogramTrimming": { "_comment": "Trim each interferogram to one window before the FFT: enabled, center (Mid|Max), windowPercent (0-100, 100 = no trim), asymPercent (0-100, share left of the center).",
+                               "value": { "enabled": false, "center": "Mid", "windowPercent": 100.0, "asymPercent": 50.0 } },
     "xUnit":             { "_comment": "cm-1, um, THz.", "value": "cm-1" },
     "yScale":            { "_comment": "lin, log10, dB.", "value": "lin" }
   },
@@ -2434,7 +2468,7 @@ the template self-documenting. The template is grouped by panel:
 </p>
 <table>
 <tr><th>Section</th><th>Key fields</th></tr>
-<tr><td><code>spectrum</code></td><td><code>refLaserWavelengthUm</code>, <code>zeroPadK</code>, <code>apodizationWindow</code>, window parameters, <code>apodizationMode</code>, <code>apodizationShiftUm</code>, <code>detectorSensitivityKVperW</code>, <code>xCorrectionMethod</code>, <code>peakProminence</code>, <code>xUnit</code>, <code>yScale</code>, <code>yAxisMode</code>, <code>forcedYMin</code>, <code>forcedYMax</code></td></tr>
+<tr><td><code>spectrum</code></td><td><code>refLaserWavelengthUm</code>, <code>zeroPadK</code>, <code>apodizationWindow</code>, window parameters, <code>apodizationMode</code>, <code>apodizationShiftUm</code>, <code>interferogramTrimming</code>, <code>detectorSensitivityKVperW</code>, <code>xCorrectionMethod</code>, <code>peakProminence</code>, <code>xUnit</code>, <code>yScale</code>, <code>yAxisMode</code>, <code>forcedYMin</code>, <code>forcedYMax</code></td></tr>
 <tr><td><code>average</code>, <code>snr</code></td><td><code>xUnit</code>, <code>yScale</code>, <code>yAxisMode</code>, <code>forcedYMin</code>, <code>forcedYMax</code></td></tr>
 <tr><td><code>allan</code></td><td><code>wavelengthDecimation</code>, <code>xRangeMinUm</code>, <code>xRangeMaxUm</code>, <code>calcBase</code>, <code>sliceIndex</code></td></tr>
 <tr><td><code>t100</code></td><td><code>referenceSource</code>, <code>csvReferencePath</code>, the three energy-ratio band pairs</td></tr>
@@ -2452,6 +2486,35 @@ micrometres of OPD (<code>0</code> = dead centre). Use <code>Manual</code> when 
 unreliable or when several runs must apodize identical OPD ranges: the shift is an absolute OPD
 distance, so it does not depend on the individual record's peak. Both keys apply to every window,
 including the selector's chosen one, and reach all artifact paths of a <code>-w</code> run.
+</p>
+
+<p>
+<code>interferogramTrimming</code> cuts every interferogram down to ONE window before the FFT, so
+only the samples inside that window reach the calculation:
+</p>
+<pre><code>"interferogramTrimming": {
+  "_comment": "Trim each interferogram to one window before the FFT.",
+  "value": { "enabled": false, "center": "Mid", "windowPercent": 100.0, "asymPercent": 50.0 }
+}</code></pre>
+<ul>
+  <li><code>enabled</code> - <code>false</code> by default; while it is <code>false</code> nothing
+      is cut and every artifact is bit-identical to a run without the key.</li>
+  <li><code>center</code> - <code>"Mid"</code> (the X-axis midpoint, index <code>(n-1)/2</code>,
+      the same reference as <code>Manual</code> apodization) or <code>"Max"</code> (the sample with
+      the largest primary-detector value). Any other string warns and falls back to <code>Mid</code>.</li>
+  <li><code>windowPercent</code> - window size as a percentage of the member's sample count,
+      clamped to 0&ndash;100. <code>100</code> means no trimming; the window always keeps at least
+      one sample, and a window that would run past either end of the record is shifted back inside
+      it instead of being shortened.</li>
+  <li><code>asymPercent</code> - share of the window placed LEFT of the centre, clamped to
+      0&ndash;100 (<code>20</code> = 20&nbsp;% left / 80&nbsp;% right, <code>50</code> = symmetric).</li>
+</ul>
+<p>
+The window reaches every artifact path of the run: <code>-w</code> (spectra, average, SNR, Allan,
+100&nbsp;% T and the interferogram CSV exports, which dump the post-trim fragment), and
+<code>-cmp</code> / <code>-abs</code> (the average spectrum of each workspace is computed from the
+trimmed data). Original interferograms in the <code>.h5</code> file are never rewritten - the
+window is applied when the member is read.
 </p>
 
 <h3>27.3 Running from a script</h3>

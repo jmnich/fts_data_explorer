@@ -9,6 +9,7 @@
 
 #include "apodization.h"
 #include "interferogram_data.h"
+#include "interferogram_trim.h"
 #include "spectral_toolbox.h"
 
 struct AppState;
@@ -36,6 +37,11 @@ struct ParamFingerprint {
     double prominence = 0.02;
     bool axisIsCorrected = false;
     bool hasPrecomputed = false;
+    // Interferogram trimming (the [first, first+count) window the raw data is
+    // sliced to before the FFT): part of the fingerprint because it changes
+    // the computed spectrum. Disabled/100% == the identity, so a workspace
+    // without trimming fingerprints exactly like the pre-trimming builds.
+    InterferogramTrim trim;
 
     bool operator==(const ParamFingerprint&) const;   // exact, no tolerance
     size_t hash() const;
@@ -69,7 +75,9 @@ SpectralToolbox::ProcessedSpectrum poolSpectrum(AppState& s, const SpectralRef& 
 struct PoolInputs {
     bool fromPanelCache = false;        // cached holds the spectrum (cm-1)
     SpectralToolbox::ProcessedSpectrum cached;
-    InterferogramData raw;              // else: member data read on the main thread
+    InterferogramData raw;              // else: member data read on the main thread,
+                                        // already sliced by workspaceReadForCalc
+                                        // (session ifgTrim — identity = full data)
     int K = 0;
     float refLaser = 0.0f;
     int apodSelector = 0;

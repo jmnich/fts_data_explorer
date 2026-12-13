@@ -8,6 +8,7 @@
 #include "t100.h"
 #include "spectral_toolbox.h"
 #include "interferogram_data.h"
+#include "interferogram_trim.h"
 #include "workspace_reader.h"
 
 #include "imgui.h"
@@ -256,7 +257,13 @@ void ExportPanel::writeCorrectedIFGCsv(const std::string& dir)
     std::string dsName = sanitizeFilename(appState->active->currentDatasetName);
     for (size_t i = 0; i < appState->active->selectedFiles.size(); i++) {
         if (i >= appState->active->rawDataCache.size()) continue;
-        const auto& raw = appState->active->rawDataCache[i];
+        // Interferogram trimming first: the export is the POST-TRIM fragment —
+        // the Hilbert/peak X recompute below runs on the trimmed reference and
+        // the OPD doubling applies to that fragment's axis. Identity trim
+        // returns the cache entry unchanged, so the bytes are identical.
+        InterferogramData trimmed = applyTrim(appState->active->rawDataCache[i],
+                                              appState->active->ifgTrim);
+        const auto& raw = trimmed;
 
         std::vector<double> opdX;
         if (appState->active->datasetInfo.axisIsCorrected) {
@@ -308,10 +315,17 @@ void ExportPanel::writeUncorrectedIFGCsv(const std::string& dir)
     ofs << std::setprecision(15);
 
     size_t nFiles = std::min(appState->active->selectedFiles.size(), appState->active->rawDataCache.size());
+    // Interferogram trimming first: every column pair below is the POST-TRIM
+    // fragment of its member (identity trim returns the cache entry unchanged,
+    // so the bytes are identical when trimming is disabled).
+    std::vector<InterferogramData> ifgs;
+    ifgs.reserve(nFiles);
+    for (size_t i = 0; i < nFiles; i++)
+        ifgs.push_back(applyTrim(appState->active->rawDataCache[i], appState->active->ifgTrim));
     size_t maxLen = 0;
     for (size_t i = 0; i < nFiles; i++) {
-        maxLen = std::max(maxLen, appState->active->rawDataCache[i].referenceDetector.size());
-        maxLen = std::max(maxLen, appState->active->rawDataCache[i].primaryDetector.size());
+        maxLen = std::max(maxLen, ifgs[i].referenceDetector.size());
+        maxLen = std::max(maxLen, ifgs[i].primaryDetector.size());
     }
 
     ofs << "Index";
@@ -323,7 +337,7 @@ void ExportPanel::writeUncorrectedIFGCsv(const std::string& dir)
     for (size_t row = 0; row < maxLen; row++) {
         ofs << row;
         for (size_t i = 0; i < nFiles; i++) {
-            const auto& raw = appState->active->rawDataCache[i];
+            const auto& raw = ifgs[i];
             if (row < raw.referenceDetector.size())
                 ofs << "," << raw.referenceDetector[row];
             else
@@ -615,7 +629,10 @@ void ExportPanel::writeT100AllTransCsv(const std::string& dir)
     bool anyValid = false;
 
     for (size_t i = 0; i < checkedFiles.size(); i++) {
-        auto raw = workspaceRead(appState->active->workspace, checkedFiles[i]);
+        // Calc read: the private T% pipeline must match the panels exactly, so
+        // it slices each member to the session's trimming window as well.
+        auto raw = workspaceReadForCalc(appState->active->workspace, checkedFiles[i],
+                                        appState->active->ifgTrim);
         SpectralToolbox::ProcessedSpectrum ps;
         if (appState->active->datasetInfo.hasPrecomputedSpectra) {
             ps.spectrumX = raw.referenceDetector;

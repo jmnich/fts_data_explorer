@@ -16,6 +16,7 @@
 #include "version.h"
 #include "export.h"
 #include "apodization.h"
+#include "interferogram_trim.h"
 #include "absorbance_math.h"
 #include "spectral_toolbox.h"
 #include "converter.h"
@@ -227,6 +228,12 @@ static void handleTemplate() {
     setting(spec, "detectorSensitivityKVperW", 0.0f, "Detector sensitivity in kV/W. 0 = skip conversion.");
     setting(spec, "xCorrectionMethod", "Hilbert", "X-axis correction method: Hilbert, PeakFinding");
     setting(spec, "peakProminence", 0.02, "Peak prominence threshold (0.0-0.5). Only used when xCorrectionMethod = PeakFinding.");
+    setting(spec, "interferogramTrimming", json::object({
+                {"enabled", false},
+                {"center", "Mid"},
+                {"windowPercent", 100.0f},
+                {"asymPercent", 50.0f}}),
+            "Interferogram trimming: keep one window of each interferogram before the FFT. enabled (bool), center (\"Mid\" = axis midpoint / \"Max\" = signal maximum), windowPercent (0-100, window size as % of the sample count; 100 = no trim), asymPercent (0-100, share of the window left of the center; 50 = symmetric).");
     setting(spec, "xUnit", "cm-1", "X axis unit: cm-1, um, THz");
     setting(spec, "yScale", "lin", "Y scale: lin, log10, dB");
     setting(spec, "yAxisMode", "all", "Y axis mode: all, tight, force");
@@ -356,6 +363,38 @@ static T jsonVal(const json& parent, const std::string& key, T defaultVal) {
     return v.get<T>();
 }
 
+// Interferogram trimming object of a config section. Accepts the template's
+// {_comment, value} wrapper as well as a bare object; trimFromJson supplies the
+// defaults (disabled / Mid / 100 / 50) and clamps both percentages to 0..100, so
+// a config without the key leaves trimming disabled (identity — old configs
+// compute exactly as before).
+static InterferogramTrim jsonTrimming(const json& section, const std::string& key) {
+    if (!section.contains(key)) return InterferogramTrim{};
+    const json& v = section[key];
+    if (!v.is_object()) return InterferogramTrim{};
+    const json& body = (v.contains("value") && v["value"].is_object()) ? v["value"] : v;
+    // F9: an unknown center name must not silently change the computation — warn
+    // like the other enum keys, then fall back to Mid (trimFromJson's default).
+    if (body.contains("center") && body["center"].is_string()) {
+        const std::string name = body["center"].get<std::string>();
+        if (trimCenterFromName(name) < 0)
+            std::cerr << "Warning: unknown interferogramTrimming.center '" << name
+                      << "' — using Mid" << std::endl;
+    }
+    // F9: a wrong-typed value would be silently dropped by trimFromJson (which
+    // keeps the default), so warn like the enum keys above.
+    if (body.contains("enabled") && !body["enabled"].is_boolean())
+        std::cerr << "Warning: interferogramTrimming.enabled has wrong type"
+                  << " — using default" << std::endl;
+    for (const char* key : {"windowPercent", "asymPercent"}) {
+        auto it = body.find(key);
+        if (it != body.end() && !it->is_number())
+            std::cerr << "Warning: interferogramTrimming." << key
+                      << " has wrong type — using default" << std::endl;
+    }
+    return trimFromJson(body);
+}
+
 static void applyJsonConfig(AppState& state, const json& j) {
     // Spectrum settings
     if (j.contains("spectrum")) {
@@ -393,6 +432,12 @@ static void applyJsonConfig(AppState& state, const json& j) {
         state.active->spectrum.plot.prevXUnitSelector = state.active->spectrum.plot.xUnitSelector;
         state.active->spectrum.plot.prevYScaleSelector = state.active->spectrum.plot.yScaleSelector;
         state.active->spectrum.plot.prevYAxisMode = state.active->spectrum.plot.yAxisMode;
+
+        // Interferogram trimming — the calc read boundary for every panel and
+        // pool path. Set BEFORE the cache invalidation below so every spectrum
+        // recomputes from the trimmed data (and -cmp/-abs inherit it through
+        // the average-spectrum workers).
+        state.active->ifgTrim = jsonTrimming(s, "interferogramTrimming");
 
         // The config applies AFTER openWorkspace's seedPanelsFromWorkspace
         // restored caches from a saved member matching the SAVED params. The

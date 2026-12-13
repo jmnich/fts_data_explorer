@@ -38,6 +38,10 @@ static bool recipesEqual(const Recipe& a, const Recipe& b) {
         a.apodParams.apodMode != b.apodParams.apodMode ||
         a.apodParams.apodShiftUm != b.apodParams.apodShiftUm)
         return false;
+    if (a.trim.enabled != b.trim.enabled || a.trim.center != b.trim.center ||
+        a.trim.windowPercent != b.trim.windowPercent ||
+        a.trim.asymPercent != b.trim.asymPercent)
+        return false;
     return a.energyRatios == b.energyRatios;
 }
 
@@ -51,7 +55,9 @@ static void testRecipeFromJson() {
                       {"apodization", {{"window", "norton_beer"},
                                        {"nortonBeerFwhm", 1.3}}},
                       {"xCorrectionMethod", "hilbert"},
-                      {"prominenceThreshold", 0.03}}},
+                      {"prominenceThreshold", 0.03},
+                      {"trimming", {{"enabled", true}, {"center", "Max"},
+                                     {"windowPercent", 60.0}, {"asymPercent", 30.0}}}}},
         {"overrides", {{"refLaserUm", 1.55}, {"detectorSensitivityKVPerW", 2.5}}},
     };
     Recipe r = recipeFromJson(valid, err);
@@ -63,6 +69,9 @@ static void testRecipeFromJson() {
     assert(r.xCorrectionMethod == 0 && r.prominenceThreshold == 0.03f);
     assert(r.hasRefLaserOverride && r.refLaserUm == 1.55);
     assert(r.hasSensitivityOverride && r.detectorSensitivityKVPerW == 2.5);
+    // spectrum.trimming parsed into the recipe's window
+    assert(r.trim.enabled && r.trim.center == kTrimCenterMax);
+    assert(r.trim.windowPercent == 60.0f && r.trim.asymPercent == 30.0f);
 
     // name required
     err.clear(); recipeFromJson(nlohmann::json{{"artifacts", {"spectra"}}}, err);
@@ -220,6 +229,72 @@ static void testApodPlacement() {
            edge.apodParams.apodShiftUm == -1.0e6f);
 }
 
+// ── 1c. interferogram trimming (spectrum.trimming) ──────────────────────────
+// The window is validated like the apodization placement keys: a wrong TYPE or
+// an unknown center name is an error (a typo would silently move the window),
+// while the two percentages are clamped to 0..100 by trimFromJson and absent
+// keys keep the defaults (disabled / Mid / 100 / 50 = the identity, so old
+// recipes compute exactly as before).
+static void testTrimWindow() {
+    std::string err;
+    // Absent object -> disabled identity.
+    err.clear();
+    Recipe none = recipeFromJson(nlohmann::json{{"name", "x"}, {"artifacts", {"snr"}}}, err);
+    assert(err.empty());
+    assert(!none.trim.enabled && none.trim.center == kTrimCenterMid);
+    assert(none.trim.windowPercent == 100.0f && none.trim.asymPercent == 50.0f);
+    // Empty object -> the same defaults.
+    err.clear();
+    Recipe empty = recipeFromJson(nlohmann::json{{"name", "x"}, {"artifacts", {"snr"}},
+                                                 {"spectrum", {{"trimming", nlohmann::json::object()}}}}, err);
+    assert(err.empty() && !empty.trim.enabled && empty.trim.windowPercent == 100.0f);
+    // Both center names accepted, verbatim.
+    err.clear();
+    Recipe mid = recipeFromJson(nlohmann::json{{"name", "x"}, {"artifacts", {"snr"}},
+                                               {"spectrum", {{"trimming",
+                                                   {{"enabled", true}, {"center", "Mid"},
+                                                    {"windowPercent", 25.0}, {"asymPercent", 70.0}}}}}}, err);
+    assert(err.empty());
+    assert(mid.trim.enabled && mid.trim.center == kTrimCenterMid);
+    assert(mid.trim.windowPercent == 25.0f && mid.trim.asymPercent == 70.0f);
+    err.clear();
+    Recipe mx = recipeFromJson(nlohmann::json{{"name", "x"}, {"artifacts", {"snr"}},
+                                              {"spectrum", {{"trimming",
+                                                  {{"enabled", true}, {"center", "Max"}}}}}}, err);
+    assert(err.empty() && mx.trim.enabled && mx.trim.center == kTrimCenterMax);
+    // Unknown / wrong-typed center names are REJECTED (never a silent Mid).
+    const char* badCenters[3] = {"mid", "MAX", "Middle"};
+    for (const char* bc : badCenters) {
+        err.clear();
+        recipeFromJson(nlohmann::json{{"name", "x"}, {"artifacts", {"snr"}},
+                                      {"spectrum", {{"trimming", {{"center", bc}}}}}}, err);
+        assert(!err.empty() && err.find("trimming") != std::string::npos);
+    }
+    err.clear();
+    recipeFromJson(nlohmann::json{{"name", "x"}, {"artifacts", {"snr"}},
+                                  {"spectrum", {{"trimming", {{"center", 1}}}}}}, err);
+    assert(!err.empty() && err.find("trimming") != std::string::npos);
+    // enabled must be a JSON boolean.
+    err.clear();
+    recipeFromJson(nlohmann::json{{"name", "x"}, {"artifacts", {"snr"}},
+                                  {"spectrum", {{"trimming", {{"enabled", "yes"}}}}}}, err);
+    assert(!err.empty() && err.find("enabled") != std::string::npos);
+    // trimming itself must be an object.
+    err.clear();
+    recipeFromJson(nlohmann::json{{"name", "x"}, {"artifacts", {"snr"}},
+                                  {"spectrum", {{"trimming", 5}}}}, err);
+    assert(!err.empty() && err.find("trimming") != std::string::npos);
+    // Percentages clamp into 0..100 (an out-of-range recipe must not widen the
+    // window beyond the member or invert the asymmetry).
+    err.clear();
+    Recipe cl = recipeFromJson(nlohmann::json{{"name", "x"}, {"artifacts", {"snr"}},
+                                              {"spectrum", {{"trimming",
+                                                  {{"enabled", true}, {"center", "Max"},
+                                                   {"windowPercent", 500.0},
+                                                   {"asymPercent", -20.0}}}}}}, err);
+    assert(err.empty() && cl.trim.windowPercent == 100.0f && cl.trim.asymPercent == 0.0f);
+}
+
 // ── 2. round-trip identity ──────────────────────────────────────────────────
 static void testRoundTrip() {
     for (const Recipe& r : builtinRecipes()) {
@@ -237,6 +312,10 @@ static void testRoundTrip() {
     o.apodParams.gaussSigma = 2.4f;
     o.apodParams.apodMode = 1;            // Manual placement
     o.apodParams.apodShiftUm = 250.5f;    // +250.5 um off the axis midpoint
+    o.trim.enabled = true;                // trim 40 % of the member, 75 % left
+    o.trim.center = kTrimCenterMax;
+    o.trim.windowPercent = 40.0f;
+    o.trim.asymPercent = 75.0f;
     o.xCorrectionMethod = 1;
     o.prominenceThreshold = 0.11f;
     o.hasRefLaserOverride = true;
@@ -255,10 +334,21 @@ static void testRoundTrip() {
     const nlohmann::json oJson = recipeToJson(o);
     assert(oJson["spectrum"]["apodization"]["mode"] == "Manual");
     assert(oJson["spectrum"]["apodization"]["shiftUm"] == 250.5f);
+    // ... and so does the trimming window (always emitted, canonical vocabulary)
+    assert(oJson["spectrum"]["trimming"]["enabled"] == true);
+    assert(oJson["spectrum"]["trimming"]["center"] == "Max");
+    assert(oJson["spectrum"]["trimming"]["windowPercent"] == 40.0f);
+    assert(oJson["spectrum"]["trimming"]["asymPercent"] == 75.0f);
     // built-ins carry the Auto default explicitly
     const nlohmann::json bJson = recipeToJson(builtinRecipes()[0]);
     assert(bJson["spectrum"]["apodization"]["mode"] == "Auto");
     assert(bJson["spectrum"]["apodization"]["shiftUm"] == 0.0f);
+    // ... and the DISABLED trimming identity is emitted explicitly (100 % = no
+    // slicing, so a built-in computes byte-identically to before trimming).
+    assert(bJson["spectrum"]["trimming"]["enabled"] == false);
+    assert(bJson["spectrum"]["trimming"]["center"] == "Mid");
+    assert(bJson["spectrum"]["trimming"]["windowPercent"] == 100.0f);
+    assert(bJson["spectrum"]["trimming"]["asymPercent"] == 50.0f);
     // t100-only recipe keeps the t100 section; non-t100 recipes drop it
     const nlohmann::json avgJson = recipeToJson(builtinRecipes()[0]);
     const nlohmann::json allJson = recipeToJson(builtinRecipes()[3]);
@@ -323,6 +413,10 @@ static Workspace syntheticWorkspace() {
                 {"apodization", {{"window", "norton_beer"}, {"nortonBeerFwhm", 1.3},
                                  {"mode", "Manual"}, {"shiftUm", 4.5}}},
             }},
+            // Interferogram trimming is DATASET state (interferogramView).
+            {"interferogramView", {{"trimming", {{"enabled", true}, {"center", "Max"},
+                                                 {"windowPercent", 60.0},
+                                                 {"asymPercent", 30.0}}}}},
             {"plotDefaults", {{"xCorrectionMethod", 1}, {"peakProminence", 0.05}}},
             {"t100View", {{"energyRatios", {
                 {{"num", "4000"}, {"den", "2000"}},
@@ -348,6 +442,9 @@ static void testRecipeFromWorkspace() {
     assert(r.apodParams.nortonBeerFwhm == 1.3f);
     assert(r.apodParams.apodMode == 1);        // captured Manual placement
     assert(r.apodParams.apodShiftUm == 4.5f);
+    // captured trimming window (interferogramView.trimming)
+    assert(r.trim.enabled && r.trim.center == kTrimCenterMax);
+    assert(r.trim.windowPercent == 60.0f && r.trim.asymPercent == 30.0f);
     assert(r.xCorrectionMethod == 1 && r.prominenceThreshold == 0.05f);
     assert(!r.hasRefLaserOverride && r.refLaserUm == 1.58);
     assert(!r.hasSensitivityOverride && r.detectorSensitivityKVPerW == 2.5);
@@ -362,6 +459,15 @@ static void testRecipeFromWorkspace() {
     assert(err.empty());
     assert(ov.hasRefLaserOverride && ov.refLaserUm == 1.58);
     assert(ov.hasSensitivityOverride && ov.detectorSensitivityKVPerW == 2.5);
+
+    // A dataset whose view state has no interferogramView.trimming (every
+    // workspace written before the feature) captures the DISABLED identity.
+    Workspace legacy = syntheticWorkspace();
+    legacy.workspaceJson["applications"]["FTS Data Explorer"].erase("interferogramView");
+    Recipe lr = recipeFromWorkspace(legacy, false, false, err);
+    assert(err.empty());
+    assert(!lr.trim.enabled && lr.trim.center == kTrimCenterMid);
+    assert(lr.trim.windowPercent == 100.0f && lr.trim.asymPercent == 50.0f);
 
     // dataset with no derivatives → error, no recipe
     Workspace bare;
@@ -392,6 +498,7 @@ static void testStripAllDerivatives() {
 int main() {
     RUN_SECTION(testRecipeFromJson);
     RUN_SECTION(testApodPlacement);
+    RUN_SECTION(testTrimWindow);
     RUN_SECTION(testRoundTrip);
     RUN_SECTION(testBuiltins);
     RUN_SECTION(testRecipeFromWorkspace);

@@ -106,6 +106,13 @@ void populateSession(WorkspaceSession& s, const std::string& tag, const std::str
     s.shiftSelectMode = false;
     s.lastSelectedIndex = 1;
     s.zeroAt = WorkspaceSession::kZeroAtMax;
+    // Interferogram trimming: a NON-DEFAULT window (enabled, Max center,
+    // 60 % wide, 30 % left of the center) so the park/resume compare proves all
+    // four fields move with the session.
+    s.ifgTrim.enabled = true;
+    s.ifgTrim.center = kTrimCenterMax;
+    s.ifgTrim.windowPercent = 60.0f;
+    s.ifgTrim.asymPercent = 30.0f;
 
     InterferogramData d;
     d.referenceDetector = {1.0, 2.0, 3.0};
@@ -166,8 +173,11 @@ void populateSession(WorkspaceSession& s, const std::string& tag, const std::str
     s.spectrum.apodizationParams.apodShiftUm = -12.5f;
     s.spectrum.cachedSpectra["record_0"] = {0.1, 0.2};
     s.spectrum.cachedFrequencies["record_0"] = {100.0, 200.0};
+    // 14 slots (Spectrum::kParamFingerprintSize): slots 10-13 are the
+    // disabled-trim defaults seedPanelsFromWorkspace stamps (enabled=0,
+    // center=kTrimCenterMid, windowPercent=100, asymPercent=50).
     s.spectrum.lastSpectrumParams["record_0"] =
-        {1, 1, 1, 1, 1, 1, 1, 1, 1, 1};
+        {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0.0, 0.0, 100.0, 50.0};
     s.spectrum.showTrackingCursor = true;
 
     s.averageSpectrum.averageAvailable = true;
@@ -482,6 +492,12 @@ void checkMirrored(const L& a, const R& b) {
     CHECK(a.shiftSelectMode == b.shiftSelectMode);
     CHECK(a.lastSelectedIndex == b.lastSelectedIndex);
     CHECK(a.zeroAt == b.zeroAt);
+    // Interferogram trimming (all four fields — the window decides which
+    // samples every calc path reads).
+    CHECK(a.ifgTrim.enabled == b.ifgTrim.enabled);
+    CHECK(a.ifgTrim.center == b.ifgTrim.center);
+    CHECK(a.ifgTrim.windowPercent == b.ifgTrim.windowPercent);
+    CHECK(a.ifgTrim.asymPercent == b.ifgTrim.asymPercent);
     CHECK(a.sortedFiles == b.sortedFiles);
     CHECK(a.filesSelectedForAveraging == b.filesSelectedForAveraging);
 
@@ -2286,6 +2302,10 @@ void test17_ifgViewStateRoundTrip() {
     ws.last_x_max = 6789.0;
     ws.xAxisBase = 1;          // saved convention (OPD)
     ws.zeroAt = WorkspaceSession::kZeroAtMax;
+    ws.ifgTrim.enabled = true;             // non-default trimming window
+    ws.ifgTrim.center = kTrimCenterMax;
+    ws.ifgTrim.windowPercent = 60.0f;
+    ws.ifgTrim.asymPercent = 30.0f;
 
     const nlohmann::json vs = viewStateJson(ws);
     CHECK(vs.contains("interferogramView"));
@@ -2365,6 +2385,52 @@ void test17_ifgViewStateRoundTrip() {
         // An out-of-range int falls back to the legacy boolean / Start.
         CHECK(restore(nlohmann::json{{"plotDefaults", {{"zeroAt", 9}}}}) ==
               WorkspaceSession::kZeroAtStart);
+    }
+
+    // Interferogram trimming persistence: interferogramView.trimming carries
+    // all four fields; an ABSENT key restores the DISABLED defaults (identity —
+    // workspaces written before the key existed must load trimmed-off, not
+    // spuriously stale), and out-of-range values are clamped, never rejected.
+    CHECK(vs["interferogramView"].contains("trimming"));
+    const nlohmann::json& trJson = vs["interferogramView"]["trimming"];
+    CHECK(trJson["enabled"].get<bool>());
+    CHECK(trJson["center"].get<std::string>() == "Max");
+    CHECK(trJson["windowPercent"].get<double>() == 60.0);
+    CHECK(trJson["asymPercent"].get<double>() == 30.0);
+    {
+        // Round-trip: the saved window restores verbatim.
+        WorkspaceSession w;
+        w.key = "ifg-trim-roundtrip";
+        w.workspace.workspaceJson = {{"applications", {{"FTS Data Explorer", vs}}}};
+        applyViewState(w);
+        CHECK(w.ifgTrim.enabled);
+        CHECK(w.ifgTrim.center == kTrimCenterMax);
+        CHECK(w.ifgTrim.windowPercent == 60.0f);
+        CHECK(w.ifgTrim.asymPercent == 30.0f);
+        // No key at all -> disabled identity (fresh-workspace default).
+        WorkspaceSession none;
+        none.key = "ifg-trim-absent";
+        none.workspace.workspaceJson =
+            {{"applications", {{"FTS Data Explorer",
+                                {{"interferogramView", nlohmann::json::object()}}}}}};
+        applyViewState(none);
+        CHECK(!none.ifgTrim.enabled);
+        CHECK(none.ifgTrim.center == kTrimCenterMid);
+        CHECK(none.ifgTrim.windowPercent == 100.0f);
+        CHECK(none.ifgTrim.asymPercent == 50.0f);
+        // Out-of-range percentages clamp into 0..100; an unknown center name
+        // falls back to Mid instead of failing the whole restore.
+        WorkspaceSession bad;
+        bad.key = "ifg-trim-clamp";
+        bad.workspace.workspaceJson = {{"applications", {{"FTS Data Explorer",
+            {{"interferogramView",
+              {{"trimming", {{"enabled", true}, {"center", "Bogus"},
+                             {"windowPercent", 500.0}, {"asymPercent", -20.0}}}}}}}}}};
+        applyViewState(bad);
+        CHECK(bad.ifgTrim.enabled);
+        CHECK(bad.ifgTrim.center == kTrimCenterMid);
+        CHECK(bad.ifgTrim.windowPercent == 100.0f);
+        CHECK(bad.ifgTrim.asymPercent == 0.0f);
     }
 
     std::printf("test17: IFG view-state round-trip OK\n");

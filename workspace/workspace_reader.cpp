@@ -162,6 +162,22 @@ bool cfgNumEqOrAbsent(const nlohmann::json& cfg, const char* key, double value) 
     return it == cfg.end() || (it->is_number() && it->get<double>() == value);
 }
 
+// Interferogram trimming is a compute input (it changes the samples the FFT
+// sees), so a trim change must flag persisted members stale. Compared on the
+// PARSED settings, not the raw JSON (number type/key order tolerant), and an
+// ABSENT key means the disabled default — members written before the feature
+// stay fresh. Two IDENTITY trims (disabled, or a 100 % window) produce the
+// untrimmed result, so they compare equal (no spurious banner).
+bool trimParamsMatch(const nlohmann::json& cfg, const InterferogramTrim& cur) {
+    auto it = cfg.find("trimming");
+    const InterferogramTrim saved = (it != cfg.end() && it->is_object())
+                                        ? trimFromJson(*it) : InterferogramTrim();
+    if (trimIsIdentity(saved) && trimIsIdentity(cur)) return true;
+    return saved.enabled == cur.enabled && saved.center == cur.center &&
+           saved.windowPercent == cur.windowPercent &&
+           saved.asymPercent == cur.asymPercent;
+}
+
 bool configParamsMatch(const nlohmann::json& cfg, const WorkspaceSession& sess) {
     if (!cfgNumEq(cfg, "refLaserUm", sess.spectrum.refLaserTextbox)) return false;
     if (!cfgNumEq(cfg, "zeroPadK", sess.spectrum.Kpadding)) return false;
@@ -176,9 +192,12 @@ bool configParamsMatch(const nlohmann::json& cfg, const WorkspaceSession& sess) 
     if (a == cfg.end() || !a->is_object()) return false;
     // Window-aware compare: leftover params of inactive windows never flag
     // staleness (the whole-object compare did — bugfix 2026-08-15).
-    return effectiveApodizationJson(*a) ==
-           effectiveApodizationJson(makeApodizationJson(
-               sess.spectrum.apodizationSelector, sess.spectrum.apodizationParams));
+    if (effectiveApodizationJson(*a) !=
+        effectiveApodizationJson(makeApodizationJson(
+            sess.spectrum.apodizationSelector, sess.spectrum.apodizationParams)))
+        return false;
+    // Interferogram trimming (the calc read window — see trimParamsMatch).
+    return trimParamsMatch(cfg, sess.ifgTrim);
 }
 
 bool configInputsEqual(const nlohmann::json& cfg, const std::vector<std::string>& paths) {
@@ -524,6 +543,19 @@ void applyPanelViewState(WorkspaceSession& ws, const nlohmann::json& vs) {
             // dependency left.
         }
     }
+
+    // Interferogram trimming (interferogramView.trimming). Reset-then-overwrite:
+    // the disabled default is assigned first, then the saved sub-object (if
+    // any) is applied through the tolerant reader. Workspaces written before
+    // the feature therefore load as DISABLED — never as a stale/trimmed state.
+    ws.ifgTrim = InterferogramTrim();
+    {
+        auto iv = vs.find("interferogramView");
+        if (iv != vs.end() && iv->is_object()) {
+            auto tr = iv->find("trimming");
+            if (tr != iv->end() && tr->is_object()) ws.ifgTrim = trimFromJson(*tr);
+        }
+    }
 }
 
 } // namespace
@@ -677,9 +709,12 @@ nlohmann::json viewStateJson(const WorkspaceSession& ws) {
     // Interferogram View X window (spec §8.0). The axis convention is captured
     // by the neighbouring keys; the legacy "enableDownsampling" key is no longer
     // written (display decimation is always on and draw-time only) and old files
-    // that still carry it are read-and-ignored.
+    // that still carry it are read-and-ignored. "trimming" is the calc read
+    // window (workspace/interferogram_trim.h) — view state only, the IFG
+    // members themselves are never rewritten.
     j["interferogramView"] = {
-        {"zoomRange", {{"min", ws.last_x_min}, {"max", ws.last_x_max}}}
+        {"zoomRange", {{"min", ws.last_x_min}, {"max", ws.last_x_max}}},
+        {"trimming", trimToJson(ws.ifgTrim)}
     };
     return j;
 }
@@ -831,6 +866,19 @@ InterferogramData workspaceRead(const Workspace& ws, const std::string& id) {
     throw std::runtime_error("Unknown member: " + id);
 }
 
+InterferogramData workspaceReadForCalc(const Workspace& ws, const std::string& id,
+                                       const InterferogramTrim& trim) {
+    // Single trim choke point for every calculation: identity trim hands back
+    // workspaceRead's result unchanged (no slicing, no reordering).
+    InterferogramData d = workspaceRead(ws, id);
+    // Precomputed-spectra workspaces hold NO interferogram: workspaceRead maps a
+    // spectra-original's X/Y columns onto referenceDetector/primaryDetector, so
+    // slicing them would silently corrupt every downstream result. The guard
+    // here (the choke point) protects all call sites at once.
+    if (!ws.hasInterferograms()) return d;
+    return applyTrim(d, trim);
+}
+
 std::string memberPathOf(const Workspace& ws, const std::string& id) {
     auto p = findMemberPath(ws, id);
     return p ? *p : "";
@@ -863,6 +911,9 @@ nlohmann::json spectrumParamsJson(const AppState& s) {
     j["detectorSensitivityKVPerW"] = s.active->spectrum.detectorSensitivity;
     j["apodization"] = makeApodizationJson(s.active->spectrum.apodizationSelector,
                                            s.active->spectrum.apodizationParams);
+    // Interferogram trimming: part of the compute inputs, so a trim change
+    // flags persisted members stale through configParamsMatch below.
+    j["trimming"] = trimToJson(s.active->ifgTrim);
     return j;
 }
 
@@ -1190,7 +1241,14 @@ void seedPanelsFromWorkspace(WorkspaceSession& sess) {
             static_cast<double>(sess.peakProminenceThreshold),
             0.0,
             static_cast<double>(sess.spectrum.apodizationParams.apodMode),
-            static_cast<double>(sess.spectrum.apodizationParams.apodShiftUm) };
+            static_cast<double>(sess.spectrum.apodizationParams.apodShiftUm),
+            // Interferogram trimming (slots 10-13, see
+            // Spectrum::currentSpectrumParams): a disabled trim stamps the
+            // historical values, so seeded pre-feature spectra stay clean.
+            sess.ifgTrim.enabled ? 1.0 : 0.0,
+            static_cast<double>(sess.ifgTrim.center),
+            static_cast<double>(sess.ifgTrim.windowPercent),
+            static_cast<double>(sess.ifgTrim.asymPercent) };
     }
     // Without this the render path would convert the already-converted seed
     // arrays in place on the next unit switch (spectrum.cpp:490-518).

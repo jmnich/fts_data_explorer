@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "interferogram_data.h"
+#include "interferogram_trim.h"
 #include "hdf/workspace.h"
 #include "session/workspace_session.h"   // PanelKind
 #include "stale_overlay.h"               // StaleDetail (tooltip rows)
@@ -23,6 +24,19 @@ std::vector<std::string> workspaceFileList(const Workspace& ws);
 // Read one member into engine InterferogramData.
 // Throws std::runtime_error if the id is not found.
 InterferogramData workspaceRead(const Workspace& ws, const std::string& id);
+
+// Calculation read boundary (Interferogram trimming): `workspaceRead` with the
+// trim window applied to every IFG channel. This is the read every CALC path
+// must use (FFT spectrum, Average/SNR/Allan/T100 workers, exports) — the
+// displays keep reading the untrimmed data. An identity trim
+// (!enabled || windowPercent >= 100) returns exactly what workspaceRead returns
+// (no slicing), so a disabled trim is bit-identical to the pre-trim builds.
+// GUARD: a workspace without interferograms (spectra originals — workspaceRead
+// maps their X/Y columns onto referenceDetector/primaryDetector) is NEVER
+// trimmed, whatever `trim` says; the raw read is returned as-is.
+// The workspace itself is never modified.
+InterferogramData workspaceReadForCalc(const Workspace& ws, const std::string& id,
+                                       const InterferogramTrim& trim);
 
 // Absolute "/group/id" path of `id`, or "" if absent.
 std::string memberPathOf(const Workspace& ws, const std::string& id);

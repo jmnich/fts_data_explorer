@@ -384,9 +384,12 @@ bool AverageSpectrum::tickCalculation() {
             // Read the raw data on the main thread and capture it by value:
             // the workspace is mutated/replaced by the main thread (open,
             // close, member delete, Ctrl+H), so workers must never read it.
+            // workspaceReadForCalc slices the member to this session's
+            // interferogram trimming window (identity trim = full data).
             InterferogramData raw;
             try {
-                raw = workspaceRead(appState->active->workspace, filePath);
+                raw = workspaceReadForCalc(appState->active->workspace, filePath,
+                                           appState->active->ifgTrim);
             } catch (const std::exception& e) {
                 fprintf(stderr, "WARNING: Skipping unreadable file in average Phase-1: %s: %s\n",
                         filePath.c_str(), e.what());
