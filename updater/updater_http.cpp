@@ -18,6 +18,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <io.h> // _commit (MinGW declares it only here, not in <cstdio>)
 #endif
 
 #include <algorithm>
