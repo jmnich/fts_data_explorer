@@ -2152,7 +2152,7 @@ experiments/&lt;id&gt;/
 <p>The <code>t100</code> section is emitted only when <code>"t100"</code> ∈ <code>artifacts</code>; the <code>allan</code> section only when <code>"allan"</code> ∈ <code>artifacts</code>.</p>
 <table>
 <tr><th>Key</th><th>Type</th><th>Default</th><th>Description</th></tr>
-<tr><td><code>t100.energyRatios</code></td><td>array</td><td>ASTM E1421</td><td>Up to 3 <code>{"num","den"}</code> pairs (string values; <code>"max"</code> allowed for den)</td></tr>
+<tr><td><code>t100.energyRatios</code></td><td>array</td><td>ASTM E1421</td><td>Up to 3 <code>{"num","den"}</code> pairs (string values; <code>"max"</code> allowed; an empty string means an unconfigured band and is kept as-is, mirroring the dataset)</td></tr>
 <tr><td><code>allan.wavelengthDecimation</code></td><td>i32</td><td>5</td><td></td></tr>
 <tr><td><code>allan.xRangeMinUm</code>, <code>xRangeMaxUm</code></td><td>fp64</td><td>1.0, 30.0</td><td>Wavelength slice range</td></tr>
 <tr><td><code>allan.calcBase</code></td><td>string</td><td><code>"100% T"</code></td><td><code>"100% T"</code> | <code>"Spectrum"</code></td></tr>

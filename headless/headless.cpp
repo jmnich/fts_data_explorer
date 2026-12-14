@@ -277,12 +277,12 @@ static void handleTemplate() {
     setting(t100, "yAxisMode", "all", "Y axis mode: all, tight, force");
     setting(t100, "forcedYMin", 0.0, "Forced Y axis minimum for 100% T.");
     setting(t100, "forcedYMax", 100.0, "Forced Y axis maximum for 100% T.");
-    setting(t100, "energyRatioNumA", "", "Energy ratio A numerator (wavenumber or 'max').");
-    setting(t100, "energyRatioDenA", "", "Energy ratio A denominator (wavenumber or 'max').");
-    setting(t100, "energyRatioNumB", "", "Energy ratio B numerator (wavenumber or 'max').");
-    setting(t100, "energyRatioDenB", "", "Energy ratio B denominator (wavenumber or 'max').");
-    setting(t100, "energyRatioNumC", "", "Energy ratio C numerator (wavenumber or 'max').");
-    setting(t100, "energyRatioDenC", "", "Energy ratio C denominator (wavenumber or 'max').");
+    setting(t100, "energyRatioNumA", "", "Energy ratio A numerator (wavenumber, 'max', or empty = unconfigured band — the default).");
+    setting(t100, "energyRatioDenA", "", "Energy ratio A denominator (wavenumber, 'max', or empty = unconfigured band — the default).");
+    setting(t100, "energyRatioNumB", "", "Energy ratio B numerator (wavenumber, 'max', or empty = unconfigured band — the default).");
+    setting(t100, "energyRatioDenB", "", "Energy ratio B denominator (wavenumber, 'max', or empty = unconfigured band — the default).");
+    setting(t100, "energyRatioNumC", "", "Energy ratio C numerator (wavenumber, 'max', or empty = unconfigured band — the default).");
+    setting(t100, "energyRatioDenC", "", "Energy ratio C denominator (wavenumber, 'max', or empty = unconfigured band — the default).");
     tpl["t100"] = t100;
 
     // processing section

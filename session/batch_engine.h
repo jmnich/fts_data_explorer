@@ -263,6 +263,18 @@ inline bool validBandString(const std::string& raw) {
     return parseDoubleFromChars(s, out);
 }
 
+// Recipe-level band string: a band edge is "max" (any case) or a number — or
+// EMPTY, which is the T100 panel's default and means "band not configured".
+// The compute path (computeEnergyRatiosDirect -> computePair) skips empty or
+// unparseable bands, so an empty band reproduces the template dataset's
+// behavior faithfully; only non-empty garbage is rejected.
+inline bool bandStringAllowedInRecipe(const std::string& raw) {
+    std::string s = raw;
+    while (!s.empty() && (s.back() == ' ' || s.back() == '\t')) s.pop_back();
+    while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) s.erase(0, 1);
+    return s.empty() || validBandString(raw);
+}
+
 // workspace.json applications["FTS Data Explorer"] subtree (nullptr when
 // absent). Same key vocabulary as persistedSpectrumParams.
 inline const nlohmann::json* appViewState(const Workspace& ws) {
@@ -502,9 +514,10 @@ inline Recipe recipeFromJson(const nlohmann::json& j, std::string& err) {
                 const nlohmann::json* num = band.find("num") != band.end() ? &*band.find("num") : nullptr;
                 const nlohmann::json* den = band.find("den") != band.end() ? &*band.find("den") : nullptr;
                 if (!num || !num->is_string() || !den || !den->is_string() ||
-                    !validBandString(num->get<std::string>()) ||
-                    !validBandString(den->get<std::string>())) {
-                    err = "t100.energyRatios: band strings must be \"max\" or a number";
+                    !bandStringAllowedInRecipe(num->get<std::string>()) ||
+                    !bandStringAllowedInRecipe(den->get<std::string>())) {
+                    err = "t100.energyRatios: band strings must be \"max\", a number, "
+                          "or empty (unconfigured band)";
                     return r;
                 }
                 r.energyRatios[idx] = {num->get<std::string>(), den->get<std::string>()};

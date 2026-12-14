@@ -168,6 +168,19 @@ static void testRecipeFromJson() {
                                                   {{"num", "150"}, {"den", "Max"}}}}}}}, err);
     assert(err.empty());
     assert(t.energyRatios[2].second == "Max");
+    // Empty band strings are LEGAL: empty is the T100 panel's default and means
+    // "band not configured" (computeEnergyRatiosDirect skips it), so a recipe
+    // must be able to mirror a default dataset faithfully. Non-empty garbage
+    // ("abc" above) stays rejected.
+    err.clear();
+    Recipe e = recipeFromJson(nlohmann::json{{"name", "x"}, {"artifacts", {"t100"}},
+                                             {"t100", {{"energyRatios",
+                                                 {{{"num", ""}, {"den", ""}},
+                                                  {{"num", "2000"}, {"den", "1000"}},
+                                                  {{"num", ""}, {"den", "max"}}}}}}}, err);
+    assert(err.empty());
+    assert(e.energyRatios[0] == std::make_pair(std::string(""), std::string("")));
+    assert(e.energyRatios[2] == std::make_pair(std::string(""), std::string("max")));
 }
 
 // ── 1b. apodization placement (mode / shiftUm) ──────────────────────────────
@@ -474,6 +487,23 @@ static void testRecipeFromWorkspace() {
     bare.format = "unified-spectral-data-container";
     Recipe none = recipeFromWorkspace(bare, false, false, err);
     assert(!err.empty() && none.artifacts.empty());
+
+    // Empty energy-ratio bands (the UI default) are captured FAITHFULLY — the
+    // recipe keeps "" instead of substituting defaults — and the emitted
+    // recipe passes its own validation (the new-from-dataset self-check).
+    Workspace emptyBands = syntheticWorkspace();
+    emptyBands.workspaceJson["applications"]["FTS Data Explorer"]["t100View"]["energyRatios"] =
+        nlohmann::json::array({{{"num", ""}, {"den", ""}},
+                               {{"num", ""}, {"den", ""}},
+                               {{"num", ""}, {"den", ""}}});
+    Recipe er = recipeFromWorkspace(emptyBands, false, false, err);
+    assert(err.empty());
+    assert(er.energyRatios[0] == std::make_pair(std::string(""), std::string("")));
+    assert(er.energyRatios[2] == std::make_pair(std::string(""), std::string("")));
+    er.name = "empty-bands";   // the UI assigns the name after capture
+    std::string verr;
+    recipeFromJson(recipeToJson(er), verr);
+    assert(verr.empty());
 }
 
 // ── 5. derivative stripping ─────────────────────────────────────────────────
