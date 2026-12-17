@@ -42,6 +42,9 @@ namespace {
 constexpr const char* kStagePrefix = ".fts_update.";
 constexpr const char* kLegacyStageName = ".fts_update.tmp";
 
+// Writability probe file: per-process name for the same collision reason.
+constexpr const char* kWriteTestPrefix = ".fts_write_test.";
+
 // Stale-stage age threshold for cleanupStaleUpdateFiles().
 constexpr auto kStaleStageAge = std::chrono::hours(24);
 
@@ -69,14 +72,21 @@ std::string lowerCase(std::string s) {
     return s;
 }
 
-// True when the file can be created/opened for appending (left untouched).
+// True when the file can be created/opened for appending. The caller passes a
+// per-process probe name; a file that already existed before this call is
+// NEVER removed — only a probe this process actually created is cleaned up,
+// so a pre-existing user file of the same name is left untouched.
 bool writableTest(const std::string& path) {
+    std::error_code ec;
+    bool existedBefore = std::filesystem::exists(pathFromUtf8(path), ec);
+    if (ec) {
+        existedBefore = true; // unsure: never remove a file we did not create
+    }
     std::ofstream probe(pathFromUtf8(path), std::ios::app);
     const bool ok = probe.is_open();
     probe.close();
-    if (ok) {
-        std::error_code ec;
-        std::filesystem::remove(pathFromUtf8(path), ec); // only proved writability
+    if (ok && !existedBefore) {
+        std::filesystem::remove(pathFromUtf8(path), ec); // only our own probe
     }
     return ok;
 }
@@ -208,6 +218,16 @@ void runCheck(const UpdateCheckConfig cfg, std::atomic<int>& phase, std::atomic<
         return;
     }
     std::lock_guard<std::mutex> lock(textMutex);
+    // Re-check under the same lock that guards the publish (check-then-act
+    // under one lock): the UI-side reset() path takes textMutex as well, so a
+    // cancel landing between the guard above and the phase store is seen here
+    // before any terminal phase is published. Mirrors clearStatusBeforeIdle
+    // without re-locking the mutex.
+    if (cancel.load()) {
+        status.clear();
+        phase.store(static_cast<int>(UpdatePhase::Idle));
+        return;
+    }
     release = info;
     if (newer) {
         status = "Version " + info.version + " is available";
@@ -437,7 +457,9 @@ void UpdateService::startDownload() {
         return;
     }
     const std::string dir = executableDirectory();
-    const std::string probePath = dir + "/.fts_write_test";
+    // Per-pid probe name: two instances must not share one probe file.
+    const std::string probePath =
+        dir + "/" + kWriteTestPrefix + std::to_string(processId());
     if (dir.empty() || !writableTest(probePath)) {
         {
             std::lock_guard<std::mutex> lock(textMutex_);
@@ -485,6 +507,14 @@ bool UpdateService::applyStaged() {
     }
     phase_.store(static_cast<int>(UpdatePhase::Applying));
 
+    // Backup/rollback scheme, both platforms: the running executable is first
+    // moved aside to <exe>.old, then the staged file takes its place. The
+    // backup is KEPT until the new binary exits cleanly and calls
+    // cleanupUpdateBackupAfterCleanExit() — cleanupStaleUpdateFiles() no
+    // longer deletes it at startup — so a verified-but-broken release that
+    // crashes leaves <exe>.old behind for manual recovery (rename it back
+    // over <exe>). The ".old" suffix matches the long-standing Windows
+    // convention.
 #if defined(_WIN32)
     const std::string oldPath = exe + ".old";
     if (!MoveFileExW(pathFromUtf8(exe).c_str(), pathFromUtf8(oldPath).c_str(),
@@ -510,10 +540,26 @@ bool UpdateService::applyStaged() {
         return false;
     }
 #else
-    // Same-directory rename: the running inode stays alive for this process.
-    if (std::rename(stagePath_.c_str(), exe.c_str()) != 0) {
+    // Same-directory renames: the running inode stays alive for this process.
+    // Backup first; if that rename fails the apply fails before anything was
+    // touched, mirroring the Windows path above. POSIX rename atomically
+    // replaces a leftover .old from a crashed previous run.
+    const std::string oldPath = exe + ".old";
+    if (std::rename(exe.c_str(), oldPath.c_str()) != 0) {
         std::lock_guard<std::mutex> lock(textMutex_);
-        error_ = "could not replace the running executable";
+        error_ = "could not move the running executable aside";
+        status_ = "Update failed";
+        phase_.store(static_cast<int>(UpdatePhase::Failed));
+        return false;
+    }
+    if (std::rename(stagePath_.c_str(), exe.c_str()) != 0) {
+        // Best-effort rollback, mirroring the Windows path above.
+        const bool rolledBack = std::rename(oldPath.c_str(), exe.c_str()) == 0;
+        std::lock_guard<std::mutex> lock(textMutex_);
+        error_ = rolledBack
+                     ? std::string("could not install the new executable")
+                     : std::string("could not install the new executable and could not "
+                                   "restore the old one");
         status_ = "Update failed";
         phase_.store(static_cast<int>(UpdatePhase::Failed));
         return false;
@@ -665,12 +711,12 @@ void removeStaleStageIfOld(const std::filesystem::directory_entry& entry) {
 }
 
 void cleanupStaleUpdateFiles() {
-    const std::string exe = currentExecutablePath();
+    // <exe>.old is deliberately NOT removed here: it is the update backup,
+    // kept until the new binary exits cleanly (see
+    // cleanupUpdateBackupAfterCleanExit) so a crashed update stays recoverable
+    // by hand. Only stale stage files are swept at startup.
     const std::string dir = executableDirectory();
     std::error_code ec;
-    if (!exe.empty()) {
-        std::filesystem::remove(pathFromUtf8(exe + ".old"), ec);
-    }
     if (dir.empty()) {
         return;
     }
@@ -687,6 +733,21 @@ void cleanupStaleUpdateFiles() {
             removeStaleStageIfOld(entry);
         }
     }
+}
+
+// Best-effort, silent removal of the update backup <exe>.old on both
+// platforms. Called once from main() at clean application exit: the backup is
+// kept for the whole run of the (possibly just updated) binary, so a crash
+// never reaches this call and leaves <exe>.old behind for manual recovery. A
+// leftover backup is harmless — the next update's backup rename replaces
+// it — so failures here are intentionally ignored.
+void cleanupUpdateBackupAfterCleanExit() {
+    const std::string exe = currentExecutablePath();
+    if (exe.empty()) {
+        return;
+    }
+    std::error_code ec;
+    std::filesystem::remove(pathFromUtf8(exe + ".old"), ec);
 }
 
 bool spawnRelaunch(const std::string& exePath, const std::vector<std::string>& args,
@@ -727,18 +788,22 @@ bool spawnRelaunch(const std::string& exePath, const std::vector<std::string>& a
     CloseHandle(pi.hProcess);
     return true;
 #else
+    // Build the exec argv BEFORE fork(): in a multithreaded process the child
+    // may only call async-signal-safe functions, and std::vector growth
+    // (malloc) is not one of them — a fork while another thread holds the
+    // heap lock would deadlock the child. The child only calls execv/_exit.
+    std::vector<char*> argvPtrs;
+    argvPtrs.reserve(argv.size() + 1);
+    for (const auto& arg : argv) {
+        argvPtrs.push_back(const_cast<char*>(arg.c_str()));
+    }
+    argvPtrs.push_back(nullptr);
     const pid_t pid = ::fork();
     if (pid < 0) {
         error = "could not start the new process";
         return false;
     }
     if (pid == 0) {
-        std::vector<char*> argvPtrs;
-        argvPtrs.reserve(argv.size() + 1);
-        for (const auto& arg : argv) {
-            argvPtrs.push_back(const_cast<char*>(arg.c_str()));
-        }
-        argvPtrs.push_back(nullptr);
         ::execv(exePath.c_str(), argvPtrs.data());
         ::_exit(127);
     }

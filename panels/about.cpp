@@ -23,6 +23,9 @@ void openAboutPopup() {
 // acknowledgement in getAboutText() are mirrored in the user manual
 // (docs/user_manual.html, "31. Literature and acknowledgments").
 // Update the manual whenever this text changes.
+// The library table's license column is %-25s wide (not %-19s): the longest
+// entry, "curl license (MIT-style)" (24 chars), would otherwise run straight
+// into the URL column and break the monospace alignment.
 static char aboutBuf[4096];
 static char* getAboutText() {
     static bool initialized = false;
@@ -46,15 +49,16 @@ static char* getAboutText() {
             "  THIRD-PARTY LIBRARIES\n"
             "  ---------------------\n"
             "\n"
-            "  %-19s%-19s%s\n"
-            "  %-19s%-19s%s\n"
-            "  %-19s%-19s%s\n"
-            "  %-19s%-19s%s\n"
-            "  %-19s%-19s%s\n"
-            "  %-19s%-19s%s\n"
-            "  %-19s%-19s%s\n"
-            "  %-19s%-19s%s\n"
-            "  %-19s%-19s%s\n"
+            "  %-19s%-25s%s\n"
+            "  %-19s%-25s%s\n"
+            "  %-19s%-25s%s\n"
+            "  %-19s%-25s%s\n"
+            "  %-19s%-25s%s\n"
+            "  %-19s%-25s%s\n"
+            "  %-19s%-25s%s\n"
+            "  %-19s%-25s%s\n"
+            "  %-19s%-25s%s\n"
+            "  %-19s%-25s%s\n"
             "\n"
             "\n"
             "\n"
@@ -127,7 +131,8 @@ static char* getAboutText() {
             "tinyfiledialogs", "zlib/libpng", "sourceforge.net/projects/tinyfiledialogs",
             "stb_image", "MIT/public domain", "github.com/nothings/stb",
             "Nlohmann JSON", "MIT", "github.com/nlohmann/json",
-            "HDF5", "BSD-3-Clause", "github.com/HDFGroup/hdf5");
+            "HDF5", "BSD-3-Clause", "github.com/HDFGroup/hdf5",
+            "libcurl", "curl license (MIT-style)", "https://curl.se/");
         initialized = true;
     }
     return aboutBuf;

@@ -20,6 +20,7 @@ struct DialogState {
     bool skipRequested = false;  // "Skip this version" pressed
     bool notesExpanded = false;  // full release notes vs the first lines
     bool closeRequested = false; // "Restart Now" applied: ask the loop to close
+    bool closeVetoed = false;    // the armed restart's close was vetoed (C3)
     int lastPhase = 0;           // UpdatePhase int, for transition detection
     std::string dismissedVersion;  // "Later" pressed for exactly this release
     bool readyDeferred = false;    // "Later" pressed on the Ready-to-apply body

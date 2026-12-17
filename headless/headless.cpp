@@ -21,6 +21,7 @@
 #include "spectral_toolbox.h"
 #include "converter.h"
 #include "app_dirs.h"
+#include "updater/updater_config.h"
 
 #include "hdf/h5_store.h"
 #include "workspace_reader.h"
@@ -180,6 +181,14 @@ static void handleReset() {
     if (std::filesystem::exists(configPath)) {
         std::filesystem::remove(configPath);
         std::cout << "Removed " << configPath << std::endl;
+    }
+    // The updater keeps its own settings file, independent of the app config
+    // (updater::configFilePath, updater/updater_config.cpp) — a factory reset
+    // must clear it too. Empty path = HOME/LOCALAPPDATA unset: nothing to remove.
+    const std::string updaterPath = updater::configFilePath();
+    if (!updaterPath.empty() && std::filesystem::exists(updaterPath)) {
+        std::filesystem::remove(updaterPath);
+        std::cout << "Removed " << updaterPath << std::endl;
     }
     std::string imguiPath = getImguiIniPath();
     if (std::filesystem::exists(imguiPath)) {

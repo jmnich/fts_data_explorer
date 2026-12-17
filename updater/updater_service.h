@@ -47,8 +47,11 @@ public:
     // Stage the release asset next to the executable. Requires phase Available.
     void startDownload();
     // Swap the staged binary in over the running one (main thread only,
-    // requires ReadyToApply). True -> RestartArmed; the caller then closes
-    // the app and calls spawnRelaunch(currentExecutablePath(), ...).
+    // requires ReadyToApply). The running executable is first moved aside to
+    // <exe>.old and kept there until the new binary exits cleanly (see
+    // cleanupUpdateBackupAfterCleanExit), so a crash of a broken update
+    // leaves a backup for manual recovery. True -> RestartArmed; the caller
+    // then closes the app and calls spawnRelaunch(currentExecutablePath(), ...).
     bool applyStaged();
     // True once applyStaged() succeeded: the updater has swapped binaries and
     // the app must relaunch rather than continue running the old image.
@@ -94,8 +97,14 @@ private:
 std::string currentExecutablePath();
 // Directory of the executable; empty when unknown.
 std::string executableDirectory();
-// Best-effort removal of <exe>.old and <exeDir>/.fts_update.tmp at startup.
+// Best-effort startup removal of the legacy <exeDir>/.fts_update.tmp and of
+// per-process stage files older than 24h. The <exe>.old backup is NOT removed
+// here — it is kept until clean exit (see cleanupUpdateBackupAfterCleanExit).
 void cleanupStaleUpdateFiles();
+// Best-effort, silent removal of the <exe>.old update backup on both
+// platforms; call once at clean application exit. A crash never reaches the
+// call, so a broken update leaves the backup behind for manual recovery.
+void cleanupUpdateBackupAfterCleanExit();
 // Detached relaunch of `exePath` with `args` (args includes argv[0]). POSIX
 // fork+execv; Windows CreateProcessW. True when the process was created.
 bool spawnRelaunch(const std::string& exePath, const std::vector<std::string>& args,

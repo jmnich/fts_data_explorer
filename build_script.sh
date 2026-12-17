@@ -166,10 +166,12 @@ if [[ $IS_RELEASE -eq 1 ]]; then
 
     RELEASE_DIR="${PROJECT_DIR}/build/release_artifacts"
     mkdir -p "$RELEASE_DIR"
+    RELEASE_ARTIFACTS=()
     cp "${LINUX_BUILD_DIR}/${LINUX_BINARY}" "${RELEASE_DIR}/${LINUX_BINARY}"
     ok "Release artifact: ${RELEASE_DIR}/${LINUX_BINARY}"
     ( cd "$RELEASE_DIR" && sha256sum "${LINUX_BINARY}" > "${LINUX_BINARY}.sha256" )
     ok "Checksum: ${RELEASE_DIR}/${LINUX_BINARY}.sha256"
+    RELEASE_ARTIFACTS+=("${LINUX_BINARY}" "${LINUX_BINARY}.sha256")
 
     # Windows cross-compile
     if command -v x86_64-w64-mingw32-g++ &>/dev/null; then
@@ -183,11 +185,29 @@ if [[ $IS_RELEASE -eq 1 ]]; then
         ok "Release artifact: ${RELEASE_DIR}/${WIN_BINARY}"
         ( cd "$RELEASE_DIR" && sha256sum "${WIN_BINARY}" > "${WIN_BINARY}.sha256" )
         ok "Checksum: ${RELEASE_DIR}/${WIN_BINARY}.sha256"
+        RELEASE_ARTIFACTS+=("${WIN_BINARY}" "${WIN_BINARY}.sha256")
     else
         warn "MinGW not found — skipping Windows build."
     fi
 
     write_version "${version_yy}" "${version_mm}" "${version_minor}"
+
+    # ── RELEASE CHECKLIST (manual upload — this script never publishes) ──────
+    # The in-app updater REFUSES the whole update check unless both the platform
+    # binary and its .sha256 asset exist on the GitHub release
+    # (updater/updater_service.cpp parseReleaseJson) — one forgotten upload
+    # silently disables updates for every installed copy.
+    echo
+    warn "===================== RELEASE CHECKLIST ====================="
+    warn "Upload ALL of these artifacts to the GitHub release 'v.${VERSION_STRING}':"
+    for artifact in "${RELEASE_ARTIFACTS[@]}"; do
+        warn "  [ ] ${artifact}"
+    done
+    warn "Location: ${RELEASE_DIR}"
+    warn "Each binary needs its .sha256 sidecar on the release, otherwise the"
+    warn "in-app updater skips the update check for every installed copy."
+    warn "============================================================="
+    echo
 
 elif [[ "$TARGET" == "windows" ]]; then
     # ── Standalone Windows dev build ────────────────────────────────────────

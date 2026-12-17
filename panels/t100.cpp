@@ -100,6 +100,11 @@ void T100Spectrum::reset() {
     calcStdStats.clear();
     calcStdBins = 0;
     calcStdValidFiles = 0;
+    // In-flight batch (already stopped via calcStdInProgress = false above):
+    // buffered worker results and their unit stamps are wiped together (C5) so
+    // no unstamped or stale entry survives the reset.
+    stdFileResults_.clear();
+    stdFileResultUnits_.clear();
     ratioStatsAvailable = false;
     ratioAvgA = ratioAvgB = ratioAvgC = 0.0;
     ratioSpreadA = ratioSpreadB = ratioSpreadC = 0.0;
@@ -592,6 +597,7 @@ void T100Spectrum::startStdCalculation() {
     pendingFileIds_.clear();
     pendingUnits_.clear();
     stdFileResults_.clear();
+    stdFileResultUnits_.clear();
     stdRatioResults_.clear();
     totalSubmitted_ = 0;
 }
@@ -607,6 +613,7 @@ bool T100Spectrum::tickStdCalculation() {
         pendingFileIds_.clear();
         pendingUnits_.clear();
         stdFileResults_.clear();
+        stdFileResultUnits_.clear();
         stdRatioResults_.clear();
         calcStdValidFiles = 0;
         calcStdStats.clear();
@@ -701,8 +708,12 @@ bool T100Spectrum::tickStdCalculation() {
                     for (double& x : ps.spectrumX)
                         x = SpectralToolbox::convertXValue(x, oldU, newU);
                 }
-                if (!ps.spectrumX.empty() && !ps.spectrumY.empty())
+                if (!ps.spectrumX.empty() && !ps.spectrumY.empty()) {
                     stdFileResults_[pendingFileIds_[fi]] = std::move(ps);
+                    // C5: stamp the unit the entry is actually stored in AFTER
+                    // the conversion above (the current selector at poll time).
+                    stdFileResultUnits_[pendingFileIds_[fi]] = plot.xUnitSelector;
+                }
             } catch (const std::exception& e) {
                 fprintf(stderr, "WARNING: Skipping failed file in T100 std dev: %s\n", e.what());
                 totalSubmitted_--;
@@ -722,7 +733,19 @@ bool T100Spectrum::tickStdCalculation() {
         for (const auto& fid : appState->active->sortedFiles) {
             auto it = stdFileResults_.find(fid);
             if (it == stdFileResults_.end()) continue;
-            const auto& ps = it->second;
+            auto& ps = it->second;
+            // C5: normalize from the entry's OWN stamped unit before interpreting
+            // it. The unit-switch handler only fires while the panel is rendered
+            // (non-empty view selection), so a mid-batch switch can leave buffered
+            // entries in different units; reading them all as the current selector
+            // would silently corrupt the std-dev curve and the energy ratios.
+            // Band semantics are unchanged: the ratio bands are still read in the
+            // current selector unit — the data is normalized into that unit first.
+            int stamp = plot.xUnitSelector;
+            auto uit = stdFileResultUnits_.find(fid);
+            if (uit != stdFileResultUnits_.end()) stamp = uit->second;
+            SpectralToolbox::convertStampedX(ps.spectrumX, stamp, plot.xUnitSelector);
+            stdFileResultUnits_[fid] = stamp;
 
             if (collectRatios) {
                 EnergyRatios er = computeEnergyRatiosDirect(
@@ -760,6 +783,7 @@ bool T100Spectrum::tickStdCalculation() {
             }
         }
         stdFileResults_.clear();
+        stdFileResultUnits_.clear();
         pendingFileIds_.clear();
         pendingUnits_.clear();
 
@@ -836,10 +860,18 @@ void T100Spectrum::convertCachedXUnits(int fromUnit, int toUnit) {
         for (double& x : cachedStdX)
             x = SpectralToolbox::convertXValue(x, oldU, newU);
     }
-    // Mid-batch unit switch (N3): keep buffered std worker results consistent.
-    for (auto& [fid, ps] : stdFileResults_)
-        for (double& x : ps.spectrumX)
-            x = SpectralToolbox::convertXValue(x, oldU, newU);
+    // Mid-batch unit switch (N3/C5): normalize each buffered std worker result
+    // from its OWN recorded unit — an entry polled after the switch is already
+    // in toUnit; converting it from fromUnit again would double-convert
+    // (cm-1<->um inverts, so the values would silently stay in the old unit
+    // while the axis title shows the new one).
+    for (auto& [fid, ps] : stdFileResults_) {
+        int stamp = fromUnit;
+        auto uit = stdFileResultUnits_.find(fid);
+        if (uit != stdFileResultUnits_.end()) stamp = uit->second;
+        SpectralToolbox::convertStampedX(ps.spectrumX, stamp, toUnit);
+        stdFileResultUnits_[fid] = stamp;
+    }
     for (double& x : calcStdCommonX)
         x = SpectralToolbox::convertXValue(x, oldU, newU);
 }

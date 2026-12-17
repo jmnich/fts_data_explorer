@@ -11,6 +11,7 @@
 #include "spectral_plot.h"   // decimatePlotCurve / displayFingerprint
 #include "hdf/workspace.h"
 #include <imgui.h>
+#include "imgui_internal.h"   // ImGui::GetActiveID (trim-slider drag/commit split)
 #include "implot.h"
 #include <algorithm>
 #include <cstdio>
@@ -130,6 +131,38 @@ ApodizationParams overlayApodParams(const AppState& app) {
     return params;
 }
 
+// Live trim-slider drag state (C8). The trim percent sliders edit these
+// display values while dragged and commit into `active->ifgTrim` only on
+// release, so the Spectrum panel's param fingerprint (slots 10-13) changes
+// once per drag instead of every drag frame (which dropped + resubmitted a
+// full FFT per displayed file per frame). The overlays read the dragged
+// values through overlayTrim() below, so the red mask — and the apodization
+// window fitted to the trimmed fragment — still tracks the drag live.
+// File-local because the per-session equivalent would have to live in
+// WorkspaceSession; `session` scopes the state to the workspace the drag
+// started on (session tabs share this translation unit's state).
+struct TrimSliderDragState {
+    const WorkspaceSession* session = nullptr;
+    float windowDisp = 100.0f;   // window-% slider display value
+    float asymDisp = 50.0f;      // asym-% slider display value
+    bool windowActive = false;   // window slider active at its last widget call
+    bool asymActive = false;     // asym slider active at its last widget call
+};
+TrimSliderDragState trimDragState;
+
+// `active->ifgTrim` as the overlays draw it: the stored trim with the live
+// slider values substituted while a drag is in progress (mirrors
+// overlayApodParams for the apod shift). The STORED trim — and with it every
+// fingerprint and calc read path — still changes only on release.
+InterferogramTrim overlayTrim(const AppState& app) {
+    InterferogramTrim trim = app.active->ifgTrim;
+    if (trimDragState.session == app.active) {
+        if (trimDragState.windowActive) trim.windowPercent = trimDragState.windowDisp;
+        if (trimDragState.asymActive) trim.asymPercent = trimDragState.asymDisp;
+    }
+    return trim;
+}
+
 /// Overlay X ramp: window sample j is drawn at the plot position of DATA
 /// sample `first + j`, where `first` is the first sample of the TRIMMED
 /// fragment the window is fitted to (0 when trimming is disabled), shifted by
@@ -213,6 +246,7 @@ void ensureApodOverlay(const AppState& app, double zeroOffset) {
     const std::vector<double>& primary = ws.loadedData[0].primaryDetector;
     const std::vector<double>* hilbX = hilbertXOfPrimary(app);
     const ApodizationParams params = overlayApodParams(app);
+    const InterferogramTrim trimView = overlayTrim(app);   // live drag value
     const auto window = static_cast<ApodizationWindow>(ws.spectrum.apodizationSelector);
     const bool hasHilb = hilbX != nullptr;
     const size_t hilbSize = hasHilb ? hilbX->size() : 0;
@@ -227,7 +261,7 @@ void ensureApodOverlay(const AppState& app, double zeroOffset) {
         e.axisBase == ws.xAxisBase && e.zeroOffset == zeroOffset &&
         e.hasHilb == hasHilb && e.hilbSize == hilbSize &&
         e.hilbSrc == hilbSrc && e.refLaserUm == refLaserUm &&
-        sameTrim(e.trim, ws.ifgTrim);
+        sameTrim(e.trim, trimView);
     if (reusable) return;
 
     e.src = primary.data();
@@ -242,9 +276,9 @@ void ensureApodOverlay(const AppState& app, double zeroOffset) {
     e.hilbSize = hilbSize;
     e.hilbSrc = hilbSrc;
     e.refLaserUm = refLaserUm;
-    e.trim = ws.ifgTrim;
+    e.trim = trimView;
 
-    fitApodOverlayToTrim(e, app, primary, hilbX, ws.ifgTrim, zeroOffset,
+    fitApodOverlayToTrim(e, app, primary, hilbX, trimView, zeroOffset,
                          window, params);
     e.decimate = MinMaxDecimateCache();
 }
@@ -321,6 +355,56 @@ void kickTrimRecompute(AppState& app) {
 void trimEdited(AppState& app) {
     kickTrimRecompute(app);
     app.requestViewChangeRedraw();
+}
+
+/// One trim percentage slider row (label already drawn by the caller).
+///
+/// Drag/commit split (C8): the slider edits the file-local display value in
+/// trimDragState, NOT `active->ifgTrim` — the stored field changes once, on
+/// ImGui::IsItemDeactivatedAfterEdit() (release or keyboard commit), so the
+/// Spectrum panel's param fingerprint (slots 10-13, currentSpectrumParams)
+/// invalidates once per drag instead of every drag frame (which dropped and
+/// resubmitted a full FFT per displayed file per frame). While the drag is
+/// active the value stays published in trimDragState and overlayTrim()
+/// substitutes it for the overlays, so the red mask keeps tracking the drag
+/// (the same pattern as the Spectrum apod-shift slider, panels/spectrum.cpp).
+/// The batch recompute kick runs on the commit frame only.
+void renderTrimPercentRow(AppState& app, const char* sliderId,
+                          const char* tooltip, float InterferogramTrim::*field,
+                          float TrimSliderDragState::*dispField,
+                          bool TrimSliderDragState::*activeField) {
+    if (trimDragState.session != app.active) {
+        // First frame / session switch: adopt the stored values, no drag.
+        trimDragState.session = app.active;
+        trimDragState.windowDisp = app.active->ifgTrim.windowPercent;
+        trimDragState.asymDisp = app.active->ifgTrim.asymPercent;
+        trimDragState.windowActive = trimDragState.asymActive = false;
+    }
+    float& stored = app.active->ifgTrim.*field;
+    float& disp = trimDragState.*dispField;
+    bool& wasActive = trimDragState.*activeField;
+    const ImGuiID id = ImGui::GetID(sliderId);
+    // Resync the display value from the stored trim only when the slider is
+    // neither active now nor was active at its last widget call — on the
+    // release frame the dragged value is still needed for the commit below.
+    // The idle-frame resync is also what picks up external ifgTrim writes
+    // (workspace restore, session park/resume).
+    if (ImGui::GetActiveID() != id && !wasActive)
+        disp = stored;
+    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+    ImGui::SliderFloat(sliderId, &disp, 0.0f, 100.0f, "%.1f %%");
+    const bool released = ImGui::IsItemDeactivatedAfterEdit();
+    wasActive = ImGui::GetActiveID() == id;
+    if (wasActive) {
+        // Drag in progress: the overlays read disp via overlayTrim(); only a
+        // redraw is needed — the stored trim stays untouched until release.
+        app.requestViewChangeRedraw();
+    }
+    if (released) {
+        stored = disp;     // one fingerprint change per drag, on release
+        trimEdited(app);   // batch recompute kick + redraw
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tooltip);
 }
 
 } // namespace
@@ -963,8 +1047,11 @@ void renderInterferogramPanel() {
                     // above. Annotation only — the curves stay full resolution
                     // and untrimmed, the plot-X cache and every Setup* call are
                     // untouched, and the fills are NoFit (no Y / X autoscale
-                    // effect).
-                    if (!trimIsIdentity(appState.active->ifgTrim)) {
+                    // effect). Drawn from overlayTrim() so the mask tracks a
+                    // slider drag live while the stored trim changes only on
+                    // release (C8).
+                    const InterferogramTrim trimView = overlayTrim(appState);
+                    if (!trimIsIdentity(trimView)) {
                         for (size_t i = 0; i < appState.active->loadedData.size() &&
                                            i < appState.active->selectedFilenames.size(); ++i) {
                             const std::vector<double>& trimPrimFull =
@@ -973,7 +1060,7 @@ void renderInterferogramPanel() {
                             auto& trimXEntry = plotXFor(
                                 i, appState.active->selectedFilenames[i]);
                             drawTrimMaskOverlay(trimXEntry.refX, trimPrimFull.size(),
-                                                appState.active->ifgTrim,
+                                                trimView,
                                                 trimPrimFull);
                         }
                     }
@@ -1257,8 +1344,10 @@ void renderInterferogramPanel() {
                     // Trim mask: the samples the calculation drops, shaded red.
                     // One mask per DISPLAYED file — see the reference plot note
                     // (each file's own plot-X entry, its own Max centre, NoFit
-                    // fills, curves left full resolution).
-                    if (!trimIsIdentity(appState.active->ifgTrim)) {
+                    // fills, curves left full resolution; overlayTrim() keeps
+                    // the mask live during a slider drag, C8).
+                    const InterferogramTrim trimView = overlayTrim(appState);
+                    if (!trimIsIdentity(trimView)) {
                         for (size_t i = 0; i < appState.active->loadedData.size() &&
                                            i < appState.active->selectedFilenames.size(); ++i) {
                             const std::vector<double>& trimPrimFull =
@@ -1267,7 +1356,7 @@ void renderInterferogramPanel() {
                             auto& trimXEntry = plotXFor(
                                 i, appState.active->selectedFilenames[i]);
                             drawTrimMaskOverlay(trimXEntry.primX, trimPrimFull.size(),
-                                                appState.active->ifgTrim,
+                                                trimView,
                                                 trimPrimFull);
                         }
                     }
@@ -1352,28 +1441,14 @@ void renderTrimToggleRow(AppState& app, const ImVec4 (&cfgBtnColors)[2]) {
     trimToggle("on##TrimOn", true);
 }
 
-/// One trim percentage slider row (label already drawn by the caller).
-///
-/// Drag/commit split: while the slider is dragged only a redraw is requested
-/// (the red mask must follow the value live); the batch recompute kick runs
-/// once, on ImGui::IsItemDeactivatedAfterEdit() — i.e. on release or on a
-/// keyboard commit — so a drag submits one chain instead of one per frame.
-void renderTrimPercentRow(AppState& app, const char* sliderId,
-                          const char* tooltip, float* value) {
-    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
-    if (ImGui::SliderFloat(sliderId, value, 0.0f, 100.0f, "%.1f %%")) {
-        app.requestViewChangeRedraw();
-    }
-    if (ImGui::IsItemDeactivatedAfterEdit()) kickTrimRecompute(app);
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tooltip);
-}
-
 /// Trim window widgets (centre + size + asymmetry), shown only while trimming
-/// is enabled. Every widget writes straight into `active->ifgTrim`, so the
-/// Spectrum panel's param fingerprint (currentSpectrumParams) picks the change
-/// up on its own; the batch panels get the recompute kick. The buttons are
-/// discrete actions and keep trimEdited(app) (kick + redraw); the sliders use
-/// renderTrimPercentRow's drag/commit split.
+/// is enabled. The buttons are discrete actions: they write straight into
+/// `active->ifgTrim` and keep trimEdited(app) (kick + redraw), so the Spectrum
+/// panel's param fingerprint (currentSpectrumParams) picks the change up on its
+/// own and the batch panels get the recompute kick. The sliders use
+/// renderTrimPercentRow's drag/commit split: they edit a live display value
+/// (tracked by the overlays via overlayTrim()) and commit into
+/// `active->ifgTrim` only on release.
 void renderTrimParamRows(AppState& app, const ImVec4 (&cfgBtnColors)[2]) {
     if (!app.active->ifgTrim.enabled) return;
     ImGui::Text("Center on");
@@ -1400,14 +1475,18 @@ void renderTrimParamRows(AppState& app, const ImVec4 (&cfgBtnColors)[2]) {
     renderTrimPercentRow(app, "##TrimWin",
                          "Trimmed window as a percentage of the full sample count.\n"
                          "100 % = no trimming (the full interferogram).",
-                         &app.active->ifgTrim.windowPercent);
+                         &InterferogramTrim::windowPercent,
+                         &TrimSliderDragState::windowDisp,
+                         &TrimSliderDragState::windowActive);
     // Asymmetry: share of the window left of the centre (50 = symmetric).
     ImGui::Text("Asymmetry");
     ImGui::SameLine();
     renderTrimPercentRow(app, "##TrimAsym",
                          "Share of the window LEFT of the centre:\n"
                          "20 = 20 % left / 80 % right, 50 = symmetric.",
-                         &app.active->ifgTrim.asymPercent);
+                         &InterferogramTrim::asymPercent,
+                         &TrimSliderDragState::asymDisp,
+                         &TrimSliderDragState::asymActive);
 }
 
 void renderInterferogramConfigPanel() {

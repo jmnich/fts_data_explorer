@@ -334,6 +334,10 @@ static void renderExitDirtyModal() {
             appState.showExitDirtyModal = false;
             appState.exitDeferredClose = false;   // Cancel drops a deferred close
             appState.exitTargetIsGoHome = false;
+            // C3: the close is abandoned here (not re-applied later) — if an
+            // updater restart armed it, disarm the pending relaunch so a
+            // later unrelated exit never surprise-relaunches.
+            updater::notifyUpdateCloseVetoed();
             ImGui::CloseCurrentPopup();
         }
         drawModalAccentFrame(modalAccent());
@@ -1305,7 +1309,14 @@ bool AppLoop::runFrame() {
     }
 
     pollEvents();
-    if (glfwWindowShouldClose(window_)) return false;
+    if (glfwWindowShouldClose(window_)) {
+        // C2: quitting mid-check/download cancels the updater worker now so
+        // the service dtor's join at process exit is prompt (idempotent; a
+        // no-op when idle). The dirty-exit intercept inside pollEvents() has
+        // already deferred vetoed closes, so this only fires on a real close.
+        updater::cancelPendingUpdate();
+        return false;
+    }
     pollAsyncComputations();
     tickSessions();
     updater::tick();
@@ -1537,7 +1548,12 @@ void AppLoop::scheduleRedraws() {
         // it is open — the idle skip would otherwise freeze a just-opened
         // dropdown until the next mouse move (popup stack survives into this
         // pre-NewFrame point, so it reflects last frame's open popups).
-        if (!appState.needsRedraw &&
+        // Exception: the updater's own modal — a STATIC updater modal (offer/
+        // ready/failed) must not pin the frame rate (idle-render fix). It is
+        // drawn/wiped by the visibility-edge kick below, and input callbacks
+        // wake frames while it is up. modalVisible() is false on the
+        // stale-popup backstop frame, so that frame still renders here.
+        if (!appState.needsRedraw && !updater::modalVisible() &&
             ImGui::IsPopupOpen(ImGuiID(0), ImGuiPopupFlags_AnyPopup)) {
             appState.needsRedraw = true;
         }
@@ -1559,10 +1575,19 @@ void AppLoop::scheduleRedraws() {
             (appState.conversionScreen.open || conversionJobsInFlight(appState)))
             appState.needsRedraw = true;
 
-        // Updater: keep frames flowing while its worker runs or a modal is up
-        // (the check/download completes without user input).
+        // Updater: keep frames flowing while its worker runs (the check/
+        // download completes without user input). A static modal no longer
+        // pins frames via busy() — instead kick exactly one frame on each
+        // modalVisible() edge so the modal is DRAWN when it appears (e.g. an
+        // automatic check finding an update while the app idles) and WIPED
+        // when it dismisses; while it is up, input callbacks wake frames.
         if (!appState.needsRedraw && updater::busy())
             appState.needsRedraw = true;
+        static bool updaterModalWasVisible = false;
+        const bool updaterModalIsVisible = updater::modalVisible();
+        if (updaterModalIsVisible != updaterModalWasVisible)
+            appState.needsRedraw = true;
+        updaterModalWasVisible = updaterModalIsVisible;
 }
 
 

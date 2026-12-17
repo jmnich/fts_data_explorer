@@ -9,6 +9,7 @@
 #include "imgui_internal.h"   // GetCurrentWindowRead()->SkipItems (hidden dock tab)
 #include <cmath>
 #include <algorithm>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <limits>
@@ -168,11 +169,35 @@ void AverageSpectrum::renderAverageContents(bool showTrackingCursor) {
         // Cached display-space (min,max) — the max_element + per-point scan
         // this replaces ran over the whole full-resolution average on every
         // setupAxes call (every autoscale / tick frame). displayRange_ is keyed
-        // on the source pointer/size, the y-scale + sensitivity bits and an
-        // O(1) content stamp, so an unchanged frame is O(1).
-        const bool normalize = appState->active->spectrum.detectorSensitivity <= 0.0f;
+        // on the source pointer/size, the selector bits below and an O(1)
+        // content stamp, so an unchanged frame is O(1).
+        //
+        // C7: the bits fold the FULL sensitivity value, not just a boolean —
+        // the display transform divides by it, so editing 2.0 -> 5.0 must
+        // rescan (the old boolean key served a stale range). A positive float
+        // has a clear sign bit, so its bit pattern fits in 31 bits; normalize
+        // mode (sensitivity <= 0 or NaN, where the transform ignores the
+        // value) maps to 0. The y-scale contributes only the dB bit:
+        // kYScaleLin and kYScaleLog10 share the same value transform (ImPlot
+        // applies the log10 axis scale itself), so they correctly share a key.
+        // (If a transform ever starts branching on kYScaleLog10, widen the
+        // key — it no longer fits in 32 bits.)
+        const float sensitivity = appState->active->spectrum.detectorSensitivity;
+        const bool normalize = !(sensitivity > 0.0f);
+        std::uint32_t sensKey = 0;
+        if (!normalize) {
+            static_assert(sizeof(sensKey) == sizeof(sensitivity),
+                          "range-cache key assumes a 32-bit float");
+            std::memcpy(&sensKey, &sensitivity, sizeof(sensKey));
+        }
+        const std::uint32_t dbBit =
+            (plot.yScaleSelector == kYScaleDb) ? 0x80000000u : 0u;
+        // Equality-only key: the out-of-range unsigned->long conversion that
+        // 32-bit-long platforms apply is a bijective wraparound, so distinct
+        // transforms still get distinct keys there (same precedent as
+        // displayFingerprint's static_cast<long>).
+        const long bits = static_cast<long>(sensKey | dbBit);
         const int ys = plot.yScaleSelector;
-        const long bits = static_cast<long>(ys) * 2 + (normalize ? 0 : 1);
         bool ok = false;
         if (normalize) {
             if (!fullRange_.resolve(cachedAverageY)) return false;

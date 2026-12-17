@@ -704,18 +704,6 @@ int main(int argc, char* argv[]) {
     AppLoop loop(config, configFilePath, window);
     while (loop.runFrame()) {}
 
-    // Updater: the new binary is already in place; relaunch it and exit
-    // instead of continuing with the old image (spawn first, exit second).
-    if (updater::restartArmed()) {
-        std::vector<std::string> relaunchArgs(argv, argv + argc);
-        if (!updater::relaunch(relaunchArgs)) {
-            tinyfd_messageBox("Update Installed",
-                "The update was installed, but FTS Data Explorer could not "
-                "restart automatically. Please start it again.",
-                "ok", "error", 1);
-        }
-    }
-
     // Per-tab-type layout snapshots must follow the app's LAST state. They are
     // refreshed on kind switches only, so without this an exit in the middle
     // of a session would leave the snapshot stale — the next launch restores
@@ -783,6 +771,31 @@ int main(int argc, char* argv[]) {
     // Save config to file
     if (!config.saveToFile(configFilePath)) {
         std::cerr << "Failed to save configuration to " << configFilePath << std::endl;
+    }
+
+    // Updater exit handling — deliberately AFTER the layout snapshots and
+    // the config save above: the config save is a non-atomic truncate-write
+    // (io/file_stream.cpp), so the relaunched process must not start (and
+    // read the config) until this process has finished writing it.
+    if (updater::relaunchPending()) {
+        // The new binary is already in place; relaunch it and exit instead
+        // of continuing with the old image (spawn first, exit second).
+        std::vector<std::string> relaunchArgs(argv, argv + argc);
+        if (!updater::relaunch(relaunchArgs)) {
+            tinyfd_messageBox("Update Installed",
+                "The update was installed, but FTS Data Explorer could not "
+                "restart automatically. Please start it again.",
+                "ok", "error", 1);
+        }
+    }
+
+    // Clean-exit backup cleanup: drop the <exe>.old update backup — but never
+    // from the process that just applied an update (restart armed, whether it
+    // relaunched above or its close was vetoed): the backup is the recovery
+    // copy for the new binary and is removed on ITS clean exit (see
+    // cleanupUpdateBackupAfterCleanExit in updater_service.h).
+    if (!updater::restartArmed()) {
+        updater::cleanupUpdateBackupAfterCleanExit();
     }
 
     return 0;

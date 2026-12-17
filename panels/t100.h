@@ -94,6 +94,13 @@ public:
     std::vector<std::string> pendingFileIds_;   // parallel to pendingFutures_
     std::vector<int> pendingUnits_;             // submit-time xUnit per future (N3)
     std::map<std::string, SpectralToolbox::ProcessedSpectrum> stdFileResults_;  // buffer
+    // Unit each stdFileResults_ entry's spectrumX is currently in (stamped at
+    // poll time, after the N3 conversion to the then-current selector). The
+    // unit-switch handler and the finalize path normalize every entry from its
+    // OWN stamp (C5) — the handler only fires while the panel is rendered
+    // (non-empty view selection), so a mid-batch switch can leave entries in
+    // different units; the stamps keep each entry convertible exactly once.
+    std::map<std::string, int> stdFileResultUnits_;
     std::map<std::string, EnergyRatios> stdRatioResults_;                        // buffer
     int totalSubmitted_{0};
     bool batchActive_{false};

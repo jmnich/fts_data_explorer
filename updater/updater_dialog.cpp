@@ -295,7 +295,7 @@ void drawOfferBody(DialogState& st, int& focus, bool wasOpen,
     ImGui::Separator();
     ImGui::Spacing();
     const int pressed = buttonRow(
-        {"Download && Install", "Skip This Version", "Later"}, focus, wasOpen,
+        {"Download & Install", "Skip This Version", "Later"}, focus, wasOpen,
         accent);
     if (pressed == 0) {
         st.userInitiated = true;  // a download failure must show for this user
@@ -348,12 +348,14 @@ void drawReadyBody(DialogState& st, int& focus, bool wasOpen,
         // swap lands on Failed, which must show because the user clicked.
         st.userInitiated = true;
         if (st.service.applyStaged()) {
+            st.closeVetoed = false;  // a fresh arming starts un-vetoed (C3)
             st.closeRequested = true;
             ImGui::CloseCurrentPopup();
         }
     } else if (pressed == 1 || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
         // Modal only and deferred for this session: the staged file stays
-        // for it; the next launch's stale-file cleanup discards it.
+        // for it; the next launch's stale-file cleanup only removes stage
+        // files older than 24h, so a fresh stage survives for a later retry.
         st.readyDeferred = true;
         st.manual = false;
         st.open = false;
@@ -447,7 +449,8 @@ bool drawPhaseBody(DialogState& st, UpdatePhase phase, bool toastLive,
 // cancel in flight hides everything until the worker settles.
 void applyOpenState(DialogState& st, UpdatePhase phase) {
     const bool offer = phase == UpdatePhase::Available &&
-                       st.service.release().version != st.dismissedVersion;
+                       st.service.release().version != st.dismissedVersion &&
+                       !st.cancelling;
     const bool progress =
         (phase == UpdatePhase::Downloading ||
          phase == UpdatePhase::Verifying) &&
@@ -471,6 +474,7 @@ void startCheck(bool manualCheck) {
     st.dismissedVersion.clear();
     st.readyDeferred = false;
     st.cancelling = false;
+    st.closeVetoed = false;  // a new check cycle forgets earlier exit vetoes
     st.userInitiated = false;
     st.lastPhase = static_cast<int>(st.service.phase());
 }
@@ -633,7 +637,12 @@ bool render() {
 
 bool busy() {
     const DialogState& st = state();
-    return st.service.busy() || st.open ||
+    // A static modal (offer/ready/failed) deliberately does NOT keep frames
+    // flowing: the app idles while it is up and input callbacks wake frames
+    // like any other static UI. The frame loop kicks one frame on each
+    // modalVisible() edge so the modal still appears and is wiped without
+    // user input (see scheduleRedraws in ui/app_loop.cpp).
+    return st.service.busy() ||
            std::chrono::steady_clock::now() < st.upToDateUntil;
 }
 
@@ -643,6 +652,15 @@ bool modalVisible() {
 }
 
 bool restartArmed() { return state().service.restartArmed(); }
+
+void cancelPendingUpdate() { state().service.cancelDownload(); }
+
+void notifyUpdateCloseVetoed() { state().closeVetoed = true; }
+
+bool relaunchPending() {
+    const DialogState& st = state();
+    return st.service.restartArmed() && !st.closeVetoed;
+}
 
 bool takeCloseRequest() {
     DialogState& st = state();
