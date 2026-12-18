@@ -57,6 +57,15 @@ void finishSessionLoad(WorkspaceSession& ws, const std::string& displayName) {
     if (ws.datasetInfo.axisIsCorrected) {
         ws.xAxisBase = 1; // Force OPD mode
         ws.touchIfgView();
+    } else if (ws.datasetInfo.hasReferenceChannel) {
+        // Default (not a hard gate): dual-IFG workspaces open on the OPD axis
+        // too — the Hilbert/peak X correction derives it from the reference
+        // channel on load. Datasets without OPD information (precomputed
+        // spectra, primary-only uncorrected IFGs) keep the sample base.
+        // Saved view state (applyViewState below) still overrides this per
+        // workspace, so existing workspaces reopen on their saved convention.
+        ws.xAxisBase = 1;
+        ws.touchIfgView();
     }
 
     // Clear all caches

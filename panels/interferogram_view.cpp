@@ -80,6 +80,41 @@ size_t cachedPeakIdx(WorkspaceSession& ws, size_t i, const std::string& fileId) 
     return e.idx;
 }
 
+// "Zero at" offset in SAMPLE-index space for file i (Start 0 / Mid (n-1)/2 /
+// Max the full-res peak index). Extracted from the render lambda so EVERY
+// consumer — plot-X cache, autoscale windows, peak markers, apodization
+// overlay and the trim info labels — derives the offset from one definition
+// and lands on exactly the same axis. `peakPositions` is filled only for the
+// Max anchor (empty otherwise), as in the render function.
+double sampleZeroOffsetAt(const WorkspaceSession& ws, size_t i,
+                          const std::vector<size_t>& peakPositions) {
+    if (ws.zeroAt == WorkspaceSession::kZeroAtMax && i < peakPositions.size())
+        return static_cast<double>(peakPositions[i]);
+    if (ws.zeroAt == WorkspaceSession::kZeroAtMid && i < ws.loadedData.size()) {
+        const auto& d = ws.loadedData[i];
+        // Primary length unless it is empty (reference-only record).
+        const double n = static_cast<double>(d.primaryDetector.empty()
+            ? d.referenceDetector.size() : d.primaryDetector.size());
+        return (n > 0.0) ? (n - 1.0) * 0.5 : 0.0;
+    }
+    return 0.0;
+}
+
+// "Zero at" offset on the hilbert (corrected) OPD axis of file i (Start 0 /
+// Mid (front+back)/2 / Max the peak's OPD value). Same extraction rationale
+// as sampleZeroOffsetAt.
+double opdZeroOffsetAt(const WorkspaceSession& ws, size_t i,
+                       const std::vector<double>& hx,
+                       const std::vector<size_t>& peakPositions) {
+    if (hx.empty()) return 0.0;
+    if (ws.zeroAt == WorkspaceSession::kZeroAtMax && i < peakPositions.size() &&
+        peakPositions[i] < hx.size())
+        return hx[peakPositions[i]];
+    if (ws.zeroAt == WorkspaceSession::kZeroAtMid)
+        return 0.5 * (hx.front() + hx.back());
+    return 0.0;
+}
+
 // Evict plot-X / peak entries for files no longer selected. The caches are
 // keyed per fileId and would otherwise grow for every file ever visited —
 // each plot-X entry holds two full-length arrays (up to ~800 KB per file at
@@ -323,6 +358,85 @@ void drawTrimMaskOverlay(const std::vector<double>& plotX, std::size_t n,
         ImPlot::PlotShaded("##TrimMaskR", rightX, yLow, yUp, 2, spec);
 }
 
+// Concrete trim-window positions on the PLOTTED X axis of the first selected
+// file (file 0) — the read-only labels shown under the trim sliders. The X
+// mapping mirrors plotXFor()'s PRIMARY-curve construction exactly (sample
+// index minus the "Zero at" offset, or the proportional hilbert-OPD map minus
+// its offset, indices clamped into the plotted array like drawTrimMaskOverlay
+// does), so the numbers line up with the red trim mask the view panel draws.
+// Display-only: nothing here feeds the calc path or any cache.
+struct TrimInfoPositions {
+    bool   valid = false;
+    double maxPos = 0.0;      ///< plotted X of the signal maximum
+    double centerPos = 0.0;   ///< plotted X of the trim centre (Mid / Max)
+    double leftPos = 0.0;     ///< plotted X of the first kept sample
+    double rightPos = 0.0;    ///< plotted X of the last kept sample
+    double windowSize = 0.0;  ///< rightPos - leftPos, in axis units
+};
+
+TrimInfoPositions computeTrimInfoPositions(AppState& app,
+                                           const InterferogramTrim& trim) {
+    TrimInfoPositions out;
+    if (app.active == nullptr) return out;
+    WorkspaceSession& ws = *app.active;
+    if (ws.loadedData.empty() || ws.selectedFilenames.empty()) return out;
+    const auto& prim = ws.loadedData[0].primaryDetector;
+    if (prim.empty()) return out;
+    const size_t n = prim.size();
+    const size_t peakIdx = trimPeakIndex(prim);
+    const TrimIndexRange r = computeTrimRange(n, peakIdx, trim);
+    if (r.count == 0) return out;
+
+    // plotXFor()'s primary-X length: min(ref_end, primary size), with ref_end
+    // taken from file 0 (the render function uses file 0's ref_end for every
+    // file's plot-X arrays).
+    const size_t refEnd = ws.datasetInfo.hasReferenceChannel
+        ? ws.loadedData[0].referenceDetector.size()
+        : ws.loadedData[0].dataSize();
+    const size_t xN = std::min(refEnd, n);
+    if (xN == 0) return out;
+
+    // "Zero at" peak positions — filled only for the Max anchor, as in the
+    // render function (raw primary if available, else loaded: cachedPeakIdx).
+    std::vector<size_t> peakPositions;
+    if (ws.zeroAt == WorkspaceSession::kZeroAtMax)
+        peakPositions.push_back(cachedPeakIdx(ws, 0, ws.selectedFilenames[0]));
+
+    // OPD mode plots nothing without a cached hilbert axis (plotXFor's
+    // hasHilb gate) — the labels stay invalid in that case too.
+    const bool opdMode = (ws.xAxisBase == 1);
+    const std::vector<double>* hilbX = nullptr;
+    if (opdMode) {
+        hilbX = hilbertXOfPrimary(app);
+        if (hilbX == nullptr) return out;
+    }
+    const double ratio = opdMode
+        ? static_cast<double>(hilbX->size()) / static_cast<double>(n) : 0.0;
+    const double zeroOff = opdMode ? opdZeroOffsetAt(ws, 0, *hilbX, peakPositions)
+                                   : sampleZeroOffsetAt(ws, 0, peakPositions);
+    const auto plotXAt = [&](size_t j) -> double {
+        j = std::min(j, xN - 1);
+        if (!opdMode) return static_cast<double>(j) - zeroOff;
+        size_t idx = static_cast<size_t>(static_cast<double>(j) * ratio);
+        if (idx >= hilbX->size()) idx = hilbX->size() - 1;
+        return (*hilbX)[idx] - zeroOff;
+    };
+
+    const size_t first = std::min(r.first, xN - 1);
+    const size_t last = std::min(r.first + r.count - 1, xN - 1);
+    // Same centre formula computeTrimRange uses (Max = signal peak, Mid =
+    // geometric middle index).
+    const size_t centerIdx = (trim.center == kTrimCenterMax)
+        ? std::min(peakIdx, n - 1) : (n - 1) / 2;
+    out.maxPos = plotXAt(peakIdx);
+    out.centerPos = plotXAt(centerIdx);
+    out.leftPos = plotXAt(first);
+    out.rightPos = plotXAt(last);
+    out.windowSize = out.rightPos - out.leftPos;
+    out.valid = true;
+    return out;
+}
+
 /// Batch-panel recompute kick after an interferogram-trim edit.
 ///
 /// Trimming changes the FFT input of every batch artifact, so they go stale.
@@ -357,7 +471,8 @@ void trimEdited(AppState& app) {
     app.requestViewChangeRedraw();
 }
 
-/// One trim percentage slider row (label already drawn by the caller).
+/// One trim percentage slider row (label already drawn by the caller) plus the
+/// precision textbox directly below it.
 ///
 /// Drag/commit split (C8): the slider edits the file-local display value in
 /// trimDragState, NOT `active->ifgTrim` — the stored field changes once, on
@@ -369,7 +484,16 @@ void trimEdited(AppState& app) {
 /// substitutes it for the overlays, so the red mask keeps tracking the drag
 /// (the same pattern as the Spectrum apod-shift slider, panels/spectrum.cpp).
 /// The batch recompute kick runs on the commit frame only.
+///
+/// The textbox (inputId) edits the SAME display value with 4 significant
+/// digits (%.4g) at the slider's exact left edge and width. It commits on
+/// Enter/defocus only (IsItemDeactivatedAfterEdit) — never per keystroke, so
+/// typing cannot retrigger the fingerprint per character — and clamps to the
+/// persisted 0..100 range. While EITHER widget is active the live value stays
+/// published (wasActive -> overlayTrim()), so the mask and the info labels
+/// track typing as well as dragging.
 void renderTrimPercentRow(AppState& app, const char* sliderId,
+                          const char* inputId,
                           const char* tooltip, float InterferogramTrim::*field,
                           float TrimSliderDragState::*dispField,
                           bool TrimSliderDragState::*activeField) {
@@ -384,18 +508,21 @@ void renderTrimPercentRow(AppState& app, const char* sliderId,
     float& disp = trimDragState.*dispField;
     bool& wasActive = trimDragState.*activeField;
     const ImGuiID id = ImGui::GetID(sliderId);
-    // Resync the display value from the stored trim only when the slider is
-    // neither active now nor was active at its last widget call — on the
-    // release frame the dragged value is still needed for the commit below.
+    const ImGuiID inputWidgetId = ImGui::GetID(inputId);
+    const ImGuiID activeId = ImGui::GetActiveID();
+    // Resync the display value from the stored trim only when NEITHER widget
+    // is active now nor was active at its last widget call — on a release
+    // frame the dragged/typed value is still needed for the commit below.
     // The idle-frame resync is also what picks up external ifgTrim writes
     // (workspace restore, session park/resume).
-    if (ImGui::GetActiveID() != id && !wasActive)
+    if (activeId != id && activeId != inputWidgetId && !wasActive)
         disp = stored;
+    const float rowX = ImGui::GetCursorPosX();
     ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
     ImGui::SliderFloat(sliderId, &disp, 0.0f, 100.0f, "%.1f %%");
     const bool released = ImGui::IsItemDeactivatedAfterEdit();
-    wasActive = ImGui::GetActiveID() == id;
-    if (wasActive) {
+    const float sliderW = ImGui::GetItemRectSize().x;
+    if (ImGui::GetActiveID() == id) {
         // Drag in progress: the overlays read disp via overlayTrim(); only a
         // redraw is needed — the stored trim stays untouched until release.
         app.requestViewChangeRedraw();
@@ -405,6 +532,25 @@ void renderTrimPercentRow(AppState& app, const char* sliderId,
         trimEdited(app);   // batch recompute kick + redraw
     }
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tooltip);
+
+    // Precision textbox: next line, same left edge and width as the slider.
+    ImGui::SetCursorPosX(rowX);
+    ImGui::SetNextItemWidth(sliderW);
+    ImGui::InputFloat(inputId, &disp, 0.0f, 0.0f, "%.4g %%");
+    const bool inputCommitted = ImGui::IsItemDeactivatedAfterEdit();
+    if (ImGui::GetActiveID() == inputWidgetId)
+        app.requestViewChangeRedraw();
+    if (inputCommitted) {
+        stored = std::clamp(disp, 0.0f, 100.0f);
+        disp = stored;
+        trimEdited(app);
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tooltip);
+    // "Active" now covers both widgets: overlayTrim() publishes the live
+    // value while either is being edited, and the resync above stays off
+    // until the edit commits.
+    wasActive = (ImGui::GetActiveID() == id ||
+                 ImGui::GetActiveID() == inputWidgetId);
 }
 
 } // namespace
@@ -489,18 +635,7 @@ void renderInterferogramPanel() {
             // length the peak and the Manual window centre are defined on), so
             // ref and prim traces keep one shared axis.
             auto sampleZeroOffset = [&](size_t i) -> double {
-                if (appState.active->zeroAt == WorkspaceSession::kZeroAtMax &&
-                    i < peakPositions.size())
-                    return static_cast<double>(peakPositions[i]);
-                if (appState.active->zeroAt == WorkspaceSession::kZeroAtMid &&
-                    i < appState.active->loadedData.size()) {
-                    const auto& d = appState.active->loadedData[i];
-                    // Primary length unless it is empty (reference-only record).
-                    const double n = static_cast<double>(d.primaryDetector.empty()
-                        ? d.referenceDetector.size() : d.primaryDetector.size());
-                    return (n > 0.0) ? (n - 1.0) * 0.5 : 0.0;
-                }
-                return 0.0;
+                return sampleZeroOffsetAt(*appState.active, i, peakPositions);
             };
             // True when the axis is shifted at all (Mid or Max) — the Start
             // case keeps the historical 0 .. n-1 window on both branches.
@@ -508,13 +643,7 @@ void renderInterferogramPanel() {
                 (appState.active->zeroAt != WorkspaceSession::kZeroAtStart);
             // OPD mode: offset in the hilbert (corrected) OPD axis of file i.
             auto opdZeroOffset = [&](size_t i, const std::vector<double>& hx) -> double {
-                if (hx.empty()) return 0.0;
-                if (appState.active->zeroAt == WorkspaceSession::kZeroAtMax &&
-                    i < peakPositions.size() && peakPositions[i] < hx.size())
-                    return hx[peakPositions[i]];
-                if (appState.active->zeroAt == WorkspaceSession::kZeroAtMid)
-                    return 0.5 * (hx.front() + hx.back());
-                return 0.0;
+                return opdZeroOffsetAt(*appState.active, i, hx, peakPositions);
             };
             // Cached plotted-X accessor: returns file i's ref/prim X arrays
             // under the current axis conventions, rebuilding once per (file,
@@ -1472,7 +1601,7 @@ void renderTrimParamRows(AppState& app, const ImVec4 (&cfgBtnColors)[2]) {
     // Window size as % of the full sample count (100 => nothing is trimmed).
     ImGui::Text("Window size");
     ImGui::SameLine();
-    renderTrimPercentRow(app, "##TrimWin",
+    renderTrimPercentRow(app, "##TrimWin", "##TrimWinInput",
                          "Trimmed window as a percentage of the full sample count.\n"
                          "100 % = no trimming (the full interferogram).",
                          &InterferogramTrim::windowPercent,
@@ -1481,12 +1610,26 @@ void renderTrimParamRows(AppState& app, const ImVec4 (&cfgBtnColors)[2]) {
     // Asymmetry: share of the window left of the centre (50 = symmetric).
     ImGui::Text("Asymmetry");
     ImGui::SameLine();
-    renderTrimPercentRow(app, "##TrimAsym",
+    renderTrimPercentRow(app, "##TrimAsym", "##TrimAsymInput",
                          "Share of the window LEFT of the centre:\n"
                          "20 = 20 % left / 80 % right, 50 = symmetric.",
                          &InterferogramTrim::asymPercent,
                          &TrimSliderDragState::asymDisp,
                          &TrimSliderDragState::asymActive);
+
+    // Concrete numbers for the current window on the PLOTTED X axis of the
+    // first selected file (4 significant digits, unit matches the X base).
+    // Read from overlayTrim() so the labels track slider drags and textbox
+    // typing live, exactly like the red mask overlay. Display-only.
+    const TrimInfoPositions pos = computeTrimInfoPositions(app, overlayTrim(app));
+    if (pos.valid) {
+        const char* unit = (app.active->xAxisBase == 1) ? "um" : "samples";
+        ImGui::Text("Max position:    %.4g %s", pos.maxPos, unit);
+        ImGui::Text("Center position: %.4g %s", pos.centerPos, unit);
+        ImGui::Text("Window size:     %.4g %s", pos.windowSize, unit);
+        ImGui::Text("Left boundary:   %.4g %s", pos.leftPos, unit);
+        ImGui::Text("Right boundary:  %.4g %s", pos.rightPos, unit);
+    }
 }
 
 void renderInterferogramConfigPanel() {
