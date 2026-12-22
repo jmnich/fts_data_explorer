@@ -60,6 +60,80 @@ do_build() {
     ok "Binary: ${build_dir}/${binary_name}"
 }
 
+# ── Linux baseline audit ────────────────────────────────────────────────────
+# Release binaries must run on the oldest supported distro (Ubuntu 22.04 /
+# Mint 21: glibc 2.35, libstdc++ GLIBCXX_3.4.29 / CXXABI_1.3.13 — the original
+# 22.04 GCC 11 runtime). Builds happen on a rolling distro where newer symbol
+# versions creep in through dependencies (26.12.0 broke on Mint this way) —
+# catch them here instead of on user machines. Hard fail on releases, warning
+# on dev builds.
+GLIBC_FLOOR="GLIBC_2.35"
+GLIBCXX_FLOOR="GLIBCXX_3.4.29"
+CXXABI_FLOOR="CXXABI_1.3.13"
+NEEDED_ALLOWLIST="libOpenGL.so.0 libGLX.so.0 libGLU.so.1 libGL.so.1 libX11.so.6 libm.so.6 libstdc++.so.6 libgcc_s.so.1 libc.so.6 libGLdispatch.so.0 libxcb.so.1 libXau.so.6 libXdmcp.so.6"
+
+version_gt() {
+    # true when $1 is a strictly newer version than $2
+    [[ "$1" != "$2" && "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n1)" == "$1" ]]
+}
+
+audit_linux_binary() {
+    local bin="$1"
+    local problems=()
+    local ver soname ossl_refs
+
+    # Sanity: a missing/unreadable binary must never pass silently — the
+    # loops below read through process substitutions whose failures are
+    # invisible to set -e.
+    if [[ ! -f "$bin" ]]; then
+        problems+=("binary not found: $bin")
+    elif ! objdump -T "$bin" >/dev/null 2>&1 || ! objdump -p "$bin" >/dev/null 2>&1; then
+        problems+=("objdump cannot read $bin")
+    elif objdump -T "$bin" 2>/dev/null | grep "GLIBC_PRIVATE" >/dev/null; then
+        # Private ABI is not stable across glibc versions; the versioned
+        # patterns below cannot see it. Drain the full stream: grep -q can
+        # close the pipe early and pipefail would hide a successful match.
+        problems+=("references GLIBC_PRIVATE symbols (unstable across glibc versions)")
+    fi
+
+    while IFS= read -r ver; do
+        [[ -z "$ver" ]] && continue
+        version_gt "$ver" "$GLIBC_FLOOR" && problems+=("requires $ver (floor $GLIBC_FLOOR)")
+     done < <(objdump -T "$bin" 2>/dev/null | grep '\*UND\*' | grep -oP 'GLIBC_[0-9.]+' | sort -u)
+
+    while IFS= read -r ver; do
+        [[ -z "$ver" ]] && continue
+        version_gt "$ver" "$GLIBCXX_FLOOR" && problems+=("requires $ver (floor $GLIBCXX_FLOOR)")
+     done < <(objdump -T "$bin" 2>/dev/null | grep '\*UND\*' | grep -oP 'GLIBCXX_[0-9.]+' | sort -u)
+
+    while IFS= read -r ver; do
+        [[ -z "$ver" ]] && continue
+        version_gt "$ver" "$CXXABI_FLOOR" && problems+=("requires $ver (floor $CXXABI_FLOOR)")
+     done < <(objdump -T "$bin" 2>/dev/null | grep '\*UND\*' | grep -oP 'CXXABI_[0-9.]+' | sort -u)
+
+    # OpenSSL is linked statically — no versioned OPENSSL_* refs may remain.
+     ossl_refs=$(objdump -T "$bin" 2>/dev/null | grep '\*UND\*' | grep -oP 'OPENSSL_[0-9.]+' | sort -u | tr '\n' ' ' || true)
+    [[ -n "${ossl_refs// /}" ]] && problems+=("versioned OpenSSL refs present (static link expected): $ossl_refs")
+
+    while IFS= read -r soname; do
+        [[ -z "$soname" ]] && continue
+        [[ " $NEEDED_ALLOWLIST " != *" $soname "* ]] && problems+=("unexpected NEEDED $soname")
+     done < <(objdump -p "$bin" 2>/dev/null | awk '/NEEDED/{print $2}')
+
+    if [[ ${#problems[@]} -gt 0 ]]; then
+        echo
+        error "Baseline audit failed for ${bin}:"
+        for p in "${problems[@]}"; do error "  - $p"; done
+        if [[ $IS_RELEASE -eq 1 ]]; then
+            error "Release aborted. Add a glibc_compat.cpp wrap or fix the dependency."
+            exit 1
+        fi
+        warn "Dev build continues — fix before releasing."
+    else
+        ok "Baseline audit passed (floor ${GLIBC_FLOOR#GLIBC_}, no extra sonames)."
+    fi
+}
+
 # ── Help ────────────────────────────────────────────────────────────────────
 show_help() {
     cat <<'EOF'
@@ -138,6 +212,10 @@ check_cmd() {
 check_cmd cmake    || true
 check_cmd g++      || check_cmd clang++ || true
 check_cmd make     || true
+check_cmd perl     || true   # OpenSSL's Configure requires perl
+if [[ $TARGET != "windows" ]]; then
+    check_cmd objdump  || true   # baseline audit (Linux builds only)
+fi
 
 if [[ $TARGET == "windows" ]]; then
     check_cmd x86_64-w64-mingw32-g++ || true
@@ -163,6 +241,7 @@ if [[ $IS_RELEASE -eq 1 ]]; then
     LINUX_BINARY="fts_data_explorer"
 
     do_build "$LINUX_PRESET" "$LINUX_BUILD_DIR" "$LINUX_BINARY"
+    audit_linux_binary "${LINUX_BUILD_DIR}/${LINUX_BINARY}"
 
     RELEASE_DIR="${PROJECT_DIR}/build/release_artifacts"
     mkdir -p "$RELEASE_DIR"
@@ -227,4 +306,5 @@ else
     fi
     BINARY_NAME="fts_data_explorer"
     do_build "$PRESET" "$BUILD_DIR" "$BINARY_NAME"
+    audit_linux_binary "${BUILD_DIR}/${BINARY_NAME}"
 fi

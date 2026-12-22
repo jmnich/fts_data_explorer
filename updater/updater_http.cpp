@@ -61,6 +61,12 @@ void applyCommonOptions(CURL* curl, const std::string& url) {
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(curl, CURLOPT_USERAGENT, kUserAgent);
     curl_easy_setopt(curl, CURLOPT_FAILONERROR, 0L); // status checked below
+#if defined(_WIN32)
+    // Trust the Windows ROOT+CA stores: curl's OpenSSL backend imports them
+    // via CryptoAPI when CURLSSLOPT_NATIVE_CA is set — the same trust source
+    // Schannel used, without a per-OS TLS backend fork. No-op on other OSes.
+    curl_easy_setopt(curl, CURLOPT_SSL_OPTIONS, CURLSSLOPT_NATIVE_CA);
+#endif
 }
 
 // Append-to-string write callback; fails the transfer above the body cap.
